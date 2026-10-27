@@ -1,0 +1,64 @@
+name: Dependabot auto-merge
+
+# Merges a green Dependabot PR for the calling repo. The caller says what "green" means through
+# its `needs:` -- this job only starts once every needed job succeeded -- and this workflow owns
+# the rest, so no repo has to carry its own copy. See README.md for the caller side.
+on:
+  workflow_call:
+    secrets:
+      token:
+        description: >-
+          Fine-grained PAT with Contents and Pull requests read/write on the calling repo, stored
+          as a Dependabot secret. Not GITHUB_TOKEN: a merge pushed with it never starts the
+          calling repo's push workflows.
+        required: true
+
+jobs:
+  auto-merge:
+    name: Auto-merge Dependabot
+    # A fork's PR can be authored by dependabot[bot] too; only the repo's own Dependabot is trusted.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Everything below authenticates with the caller's PAT, so the caller's GITHUB_TOKEN needs no
+    # extra scope to call this.
+    permissions: {}
+
+    steps:
+      - name: Read Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.token }}
+
+      # A green check proves nothing about an update the PR's checks never exercise -- e.g. an
+      # action that only runs on the deploy after merge. Such updates go in a Dependabot group
+      # whose name ends in `-manual`, and get a human look instead.
+      - name: Leave a -manual group for a human
+        if: ${{ endsWith(steps.meta.outputs.dependency-group, '-manual') }}
+        run: |
+          echo "::notice::Group '$GROUP' ends in -manual; not auto-merging."
+          echo "Group \`$GROUP\` ends in \`-manual\`: left for a human to merge." >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GROUP: ${{ steps.meta.outputs.dependency-group }}
+
+      # The check ran on this PR merged into the base as the base stood when the run began:
+      # GITHUB_SHA is that test merge, and its first parent is that base. If the base has moved
+      # since, the squash would land a tree no check saw -- two bumps of the same transitive
+      # package can merge as clean text into a lockfile with duplicate keys. Dependabot rebases
+      # instead, and its push re-runs the caller's gate.
+      - name: Squash-merge the PR, or have Dependabot rebase it onto the base
+        if: ${{ !endsWith(steps.meta.outputs.dependency-group, '-manual') }}
+        run: |
+          tested_base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
+          base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
+          if [ "$tested_base" != "$base" ]; then
+            gh pr comment "$PR_URL" --body "@dependabot rebase"
+            exit 0
+          fi
+          gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GH_TOKEN: ${{ secrets.token }}

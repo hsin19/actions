@@ -1,0 +1,71 @@
+# actions
+
+Shared GitHub Actions workflows for my repositories.
+
+## Dependabot auto-merge
+
+[`dependabot-automerge.yml`](.github/workflows/dependabot-automerge.yml) squash-merges a
+Dependabot PR once the caller's own checks are green.
+
+### Usage
+
+Add a job to the workflow that runs on `pull_request`, gated on the jobs that define "green"
+for that repo:
+
+```yaml
+jobs:
+  check:
+    # ...
+
+  auto-merge:
+    needs: [check]
+    uses: hsin19/actions/.github/workflows/dependabot-automerge.yml@v1
+    secrets:
+      token: ${{ secrets.AUTOMERGE_TOKEN }}
+```
+
+`needs:` is the whole policy on the caller side: the job starts only when every needed job
+succeeded. The called workflow does nothing for a PR that is not from the repo's own Dependabot,
+so no `if:` is needed either.
+
+### Token
+
+`AUTOMERGE_TOKEN` is a fine-grained PAT scoped to the calling repository with **Contents** and
+**Pull requests** set to read and write, created with **no expiration** — an expired token would
+make auto-merge silently stop merging while CI stays green.
+
+- It must not be the default `GITHUB_TOKEN`: a push made with `GITHUB_TOKEN` never starts another
+  workflow, so the merge would not trigger the repo's `push` workflows (deploys included).
+- It must be a **Dependabot** secret (Settings → Secrets and variables → Dependabot), not an
+  Actions secret — Dependabot-triggered runs only see the Dependabot secret store.
+- It has to be a person's token, not a GitHub App's: Dependabot ignores `@dependabot rebase` from
+  a bot ("only users with push access can use that command").
+
+### What it does
+
+1. Reads the PR's Dependabot metadata. A PR whose **group name ends in `-manual`** is left for a
+   human, with a note in the job summary.
+2. Checks that the base branch has not moved since the caller's checks ran. They tested the PR
+   merged into the base as it stood then (`GITHUB_SHA`'s first parent); if the base has moved,
+   squashing now would land a tree no check saw — two bumps of the same transitive package can
+   merge as clean text into a broken lockfile. It comments `@dependabot rebase` instead, and the
+   rebased PR goes through the caller's checks again.
+3. Otherwise squash-merges, pinned to the head commit that was checked, and deletes the branch.
+
+A red Dependabot PR never reaches this job, and is left for a human.
+
+### `-manual` groups
+
+Use a `-manual` group for updates the PR's checks cannot exercise, such as an action that only
+runs in the deploy after merge — a green PR proves nothing about it, so merging it automatically
+would ship it straight to the deploy untested:
+
+```yaml
+# .github/dependabot.yml
+groups:
+  deploy-actions-manual:
+    patterns:
+      - 'cloudflare/wrangler-action'
+```
+
+A single dependency that needs a human look gets a group of its own.
