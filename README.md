@@ -51,8 +51,10 @@ make auto-merge silently stop merging while CI stays green.
 ### What it does
 
 Open Dependabot PRs form a queue: the ones into the same base that can still merge (not
-conflicting, not `-manual`, no failed check), lowest number first. Only the head of the queue
-gets rebased — if every PR rebased itself after each merge, _n_ PRs would cost _n_² CI runs.
+conflicting, not `-manual`, no failed job in the caller's workflow), lowest number first. Only
+the head of the queue gets rebased — if every PR rebased itself after each merge, _n_ PRs would
+cost _n_² CI runs. Checks from outside the caller's workflow (coverage, preview deploys) do not
+count: `needs:` cannot name them, so they do not stop a merge and do not hold up a turn either.
 Runs are serialized per repository, and each one:
 
 1. Reads the PR's Dependabot metadata. A PR whose **group name ends in `-manual`** is left for a

@@ -76,9 +76,13 @@ jobs:
           }
 
           # The PR that goes next: the lowest-numbered open Dependabot PR into this base that can
-          # still merge -- not conflicting, not in a -manual group, no failed check -- skipping
-          # PR $1. `gh pr list --author` goes through search, whose index can still list a PR
-          # merged a moment ago, so each PR's own state is checked too.
+          # still merge -- not conflicting, not in a -manual group, no failed job in the caller's
+          # workflow -- skipping PR $1. Only that workflow's jobs count because `needs:` can only
+          # name those: a red check from outside it (coverage, a preview deploy) does not stop the
+          # merge, so it must not stop the rebase either, or the PR would wait for a turn that never
+          # comes. A called workflow sees its caller's name in `github.workflow`.
+          # `gh pr list --author` goes through search, whose index can still list a PR merged a
+          # moment ago, so each PR's own state is checked too.
           queue_head() {
             gh pr list \
               --repo "$GITHUB_REPOSITORY" \
@@ -86,7 +90,7 @@ jobs:
               --state open \
               --base "$BASE_REF" \
               --json number,state,headRefOid,mergeable,commits,statusCheckRollup |
-              jq -c --argjson skip "${1:-0}" '
+              jq -c --argjson skip "${1:-0}" --arg workflow "$CALLER_WORKFLOW" '
                 [
                   .[]
                   | select(.state == "OPEN" and .number != $skip)
@@ -94,8 +98,8 @@ jobs:
                   | select(([.commits[]?.messageBody // "" | test("dependency-group:\\s*\\S+-manual(\\s|$)")] | any) | not)
                   | select((
                       [.statusCheckRollup[]? | select(
-                        (.status == "COMPLETED" and (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")))
-                        or ((.state // "") | IN("FAILURE", "ERROR"))
+                        .workflowName == $workflow and .status == "COMPLETED"
+                        and (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"))
                       )] | length
                     ) == 0)
                 ]
@@ -152,6 +156,7 @@ jobs:
           advance_queue "$PR_NUMBER"
         env:
           NEEDS: ${{ inputs.needs }}
+          CALLER_WORKFLOW: ${{ github.workflow }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
