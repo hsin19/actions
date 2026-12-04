@@ -5,12 +5,12 @@ Shared GitHub Actions workflows for my repositories.
 ## Dependabot auto-merge
 
 [`dependabot-automerge.yml`](.github/workflows/dependabot-automerge.yml) squash-merges a
-Dependabot PR once the caller's own checks are green, one PR at a time.
+Dependabot PR once the caller's own checks are green.
 
 ### Usage
 
-Add a job to the workflow that runs on `pull_request`, after the jobs that define "green" for
-that repo:
+Add a job to the workflow that runs on `pull_request`, gated on the jobs that define "green"
+for that repo:
 
 ```yaml
 jobs:
@@ -19,21 +19,15 @@ jobs:
 
   auto-merge:
     needs: [check]
-    if: ${{ !cancelled() }}
-    uses: hsin19/actions/.github/workflows/dependabot-automerge.yml@v2
-    with:
-      needs: ${{ toJSON(needs) }}
+    uses: hsin19/actions/.github/workflows/dependabot-automerge.yml@v1
     secrets:
       token: ${{ secrets.AUTOMERGE_TOKEN }}
 ```
 
-`needs:` is the policy on the caller side: the PR merges only if every needed job succeeded.
-The job still runs when one fails — hence `if: ${{ !cancelled() }}` and the results passed in
-— because a red PR has to hand the queue on to the next one (see below). The called workflow
-does nothing for a PR that is not from the repo's own Dependabot.
-
-`v1` is the earlier contract: called only on green, no `needs` input, and every PR rebases
-itself whenever the base moves.
+`needs:` is the whole policy on the caller side: the job starts only when every needed job
+succeeded. The called workflow does nothing for a PR that is not from the repo's own Dependabot,
+so no `if:` is needed either — and adding `if: ${{ !cancelled() }}` would run it after a failed
+check too, merging a red PR.
 
 ### Token
 
@@ -50,27 +44,27 @@ make auto-merge silently stop merging while CI stays green.
 
 ### What it does
 
-Open Dependabot PRs form a queue: the ones into the same base that can still merge (not
-conflicting, not `-manual`, no failed job in the caller's workflow), lowest number first. Only
-the head of the queue gets rebased — if every PR rebased itself after each merge, _n_ PRs would
-cost _n_² CI runs. Checks from outside the caller's workflow (coverage, preview deploys) do not
-count: `needs:` cannot name them, so they do not stop a merge and do not hold up a turn either.
-Runs are serialized per repository, and each one:
-
 1. Reads the PR's Dependabot metadata. A PR whose **group name ends in `-manual`** is left for a
    human, with a note in the job summary.
-2. If a needed job did not succeed, leaves the PR for a human. Its failed check takes it out of
-   the queue.
-3. Checks that the base branch has not moved since the caller's checks ran. They tested the PR
+2. Checks that the base branch has not moved since the caller's checks ran. They tested the PR
    merged into the base as it stood then (`GITHUB_SHA`'s first parent); if the base has moved,
    squashing now would land a tree no check saw — two bumps of the same transitive package can
-   merge as clean text into a broken lockfile. The PR goes back in the queue instead.
-4. Otherwise squash-merges, pinned to the head commit that was checked, and deletes the branch.
-5. Finally makes sure the queue head is moving: comments `@dependabot rebase` on it, unless it
-   is already on the base or was asked since its last push.
+   merge as clean text into a broken lockfile. The PR gets rebased instead, and goes through the
+   caller's checks again:
+   - if it has been merged or closed meanwhile, there is nothing to do;
+   - if it now conflicts with the base, Dependabot rebases it on its own, so it is left alone;
+   - if it has been pushed to since the checks ran, that push's checks take over;
+   - otherwise it comments `@dependabot rebase`.
+3. Otherwise squash-merges, pinned to the head commit that was checked, and deletes the branch.
 
-Step 5 runs whichever way the PR went, so the queue advances when its head merges, goes red, or
-falls behind; the job summary says which PR is next.
+A red Dependabot PR never reaches this job, and is left for a human.
+
+Step 2 relies on Dependabot's default `rebase-strategy`; a repo that sets it to `disabled` would
+leave a conflicting PR sitting until someone asks for a rebase.
+
+An earlier version tried to save CI runs by queueing the PRs and rebasing one at a time, but
+Dependabot rebases every PR that conflicts after a merge on its own, so the queue could not hold
+most of them back.
 
 ### `-manual` groups
 
@@ -87,3 +81,14 @@ groups:
 ```
 
 A single dependency that needs a human look gets a group of its own.
+
+A group only covers version updates unless it says otherwise, so a security update for that
+dependency arrives ungrouped and is merged like any other. To keep those manual too, add a second
+group for them:
+
+```yaml
+  deploy-actions-security-manual:
+    applies-to: security-updates
+    patterns:
+      - 'cloudflare/wrangler-action'
+```

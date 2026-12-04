@@ -1,18 +1,10 @@
 name: Dependabot auto-merge
 
-# Merges a green Dependabot PR for the calling repo, one PR at a time. The caller says what
-# "green" means through its `needs:` and passes their results in; this workflow owns the rest,
-# so no repo has to carry its own copy. See README.md for the caller side.
+# Merges a green Dependabot PR for the calling repo. The caller says what "green" means through
+# its `needs:` -- this job only starts once every needed job succeeded -- and this workflow owns
+# the rest, so no repo has to carry its own copy. See README.md for the caller side.
 on:
   workflow_call:
-    inputs:
-      needs:
-        description: >-
-          `toJSON(needs)` from the calling job, which must run with `if: !cancelled()`. The PR
-          is merged only if every needed job succeeded; otherwise it is left for a human and
-          hands the queue on to the next Dependabot PR.
-        type: string
-        required: true
     secrets:
       token:
         description: >-
@@ -28,10 +20,6 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Serialize auto-merge per repository so concurrent Dependabot PRs merge and rebase one at a time.
-    concurrency:
-      group: dependabot-automerge
-      cancel-in-progress: false
     # Everything below authenticates with the caller's PAT, so the caller's GITHUB_TOKEN needs no
     # extra scope to call this.
     permissions: {}
@@ -39,14 +27,13 @@ jobs:
     steps:
       - name: Read Dependabot metadata
         id: meta
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.token }}
 
       # A green check proves nothing about an update the PR's checks never exercise -- e.g. an
       # action that only runs on the deploy after merge. Such updates go in a Dependabot group
-      # whose name ends in `-manual`, and get a human look instead. They never join the queue,
-      # so there is nothing to hand on either.
+      # whose name ends in `-manual`, and get a human look instead.
       - name: Leave a -manual group for a human
         if: ${{ endsWith(steps.meta.outputs.dependency-group, '-manual') }}
         run: |
@@ -55,18 +42,16 @@ jobs:
         env:
           GROUP: ${{ steps.meta.outputs.dependency-group }}
 
-      # Open Dependabot PRs form a queue, lowest number first, and only its head is rebased: when
-      # every PR rebases itself after each merge, n PRs cost n^2 CI runs. Each run ends by making
-      # sure the head is moving, so the queue advances however a PR leaves it -- merged here, or
-      # red and left for a human -- and a run cancelled while pending loses nothing the next run
-      # does not redo.
-      #
       # The check ran on this PR merged into the base as the base stood when the run began:
       # GITHUB_SHA is that test merge, and its first parent is that base. If the base has moved
       # since, the squash would land a tree no check saw -- two bumps of the same transitive
-      # package can merge as clean text into a lockfile with duplicate keys. So the PR goes back
-      # in the queue, and its rebase re-runs the caller's gate.
-      - name: Merge the PR, or hand the queue on
+      # package can merge as clean text into a lockfile with duplicate keys. The PR gets rebased
+      # instead, and the push re-runs the caller's gate.
+      #
+      # Dependabot already rebases a PR on its own once it conflicts with the base (its default
+      # rebase-strategy), so this asks only for a PR that has fallen behind without conflicting.
+      # Asking for one Dependabot is already rebasing would rebase it, and re-run its checks, twice.
+      - name: Squash-merge the PR, or have Dependabot rebase it onto the base
         if: ${{ !endsWith(steps.meta.outputs.dependency-group, '-manual') }}
         shell: bash
         run: |
@@ -75,88 +60,36 @@ jobs:
             echo "$1" >> "$GITHUB_STEP_SUMMARY"
           }
 
-          # The PR that goes next: the lowest-numbered open Dependabot PR into this base that can
-          # still merge -- not conflicting, not in a -manual group, no failed job in the caller's
-          # workflow -- skipping PR $1. Only that workflow's jobs count because `needs:` can only
-          # name those: a red check from outside it (coverage, a preview deploy) does not stop the
-          # merge, so it must not stop the rebase either, or the PR would wait for a turn that never
-          # comes. A called workflow sees its caller's name in `github.workflow`.
-          # `gh pr list --author` goes through search, whose index can still list a PR merged a
-          # moment ago, so each PR's own state is checked too.
-          queue_head() {
-            gh pr list \
-              --repo "$GITHUB_REPOSITORY" \
-              --author "app/dependabot" \
-              --state open \
-              --base "$BASE_REF" \
-              --json number,state,headRefOid,mergeable,commits,statusCheckRollup |
-              jq -c --argjson skip "${1:-0}" --arg workflow "$CALLER_WORKFLOW" '
-                [
-                  .[]
-                  | select(.state == "OPEN" and .number != $skip)
-                  | select(.mergeable != "CONFLICTING")
-                  | select(([.commits[]?.messageBody // "" | test("dependency-group:\\s*\\S+-manual(\\s|$)")] | any) | not)
-                  | select((
-                      [.statusCheckRollup[]? | select(
-                        .workflowName == $workflow and .status == "COMPLETED"
-                        and (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"))
-                      )] | length
-                    ) == 0)
-                ]
-                | sort_by(.number)
-                | .[0] // empty
-              '
-          }
-
-          # Asks Dependabot to rebase the queue head (skipping PR $1), unless it already sits on
-          # the base -- its checks are running or done -- or was asked since its last push.
-          advance_queue() {
-            local head number head_sha behind head_date asked
-            head=$(queue_head "${1:-0}")
-            if [ -z "$head" ]; then
-              note "No other Dependabot PR is waiting."
-              return
-            fi
-            number=$(jq -r .number <<< "$head")
-            head_sha=$(jq -r .headRefOid <<< "$head")
-
-            behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_REF...$head_sha" --jq .behind_by)
-            if [ "$behind" -eq 0 ]; then
-              note "Next up is #$number, already on $BASE_REF."
-              return
-            fi
-
-            head_date=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head_sha" --jq .commit.committer.date)
-            asked=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments" |
-              jq -s --arg since "$head_date" \
-                '[add[] | select(.created_at > $since and (.body | gsub("^\\s+|\\s+$"; "") == "@dependabot rebase"))] | length')
-            if [ "$asked" -eq 0 ]; then
-              gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body "@dependabot rebase"
-              note "Next up is #$number; asked Dependabot to rebase it."
-            else
-              note "Next up is #$number; a rebase is already requested."
-            fi
-          }
-
-          if ! jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
-            note "Not every needed job succeeded: #$PR_NUMBER is left for a human."
-            advance_queue "$PR_NUMBER"
-            exit 0
-          fi
-
           tested_base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
           base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
-          if [ "$tested_base" != "$base" ]; then
-            note "$BASE_REF moved since the checks ran: #$PR_NUMBER goes back in the queue."
-            advance_queue
+          if [ "$tested_base" = "$base" ]; then
+            gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"
             exit 0
           fi
 
-          gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"
-          advance_queue "$PR_NUMBER"
+          # GitHub works mergeability out in the background after the base moves; UNKNOWN means
+          # not yet. Still UNKNOWN after the retries, the PR is asked like any other. A merged PR stays
+          # UNKNOWN for good, and a closed or pushed-to one needs no answer, so none of them waits.
+          for _ in 1 2 3 4 5; do
+            info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
+            read -r pr_state head mergeable <<< "$info"
+            if [ "$pr_state" != OPEN ] || [ "$head" != "$HEAD_SHA" ] || [ "$mergeable" != UNKNOWN ]; then
+              break
+            fi
+            sleep 3
+          done
+
+          if [ "$pr_state" != OPEN ]; then
+            note "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
+          elif [ "$head" != "$HEAD_SHA" ]; then
+            note "$BASE_REF moved, and #$PR_NUMBER has been pushed to since these checks ran: the new push's checks take over."
+          elif [ "$mergeable" = CONFLICTING ]; then
+            note "$BASE_REF moved, and #$PR_NUMBER now conflicts with it: Dependabot rebases it on its own."
+          else
+            gh pr comment "$PR_URL" --body "@dependabot rebase"
+            note "$BASE_REF moved since the checks ran: asked Dependabot to rebase #$PR_NUMBER."
+          fi
         env:
-          NEEDS: ${{ inputs.needs }}
-          CALLER_WORKFLOW: ${{ github.workflow }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
