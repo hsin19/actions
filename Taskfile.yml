@@ -9,8 +9,14 @@ tasks:
       - task --list
 
   check:
-    desc: Everything CI runs
-    deps: [lint, types, test, repo]
+    desc: Everything CI runs; before a pull request
+    cmds:
+      - task: check:slim
+
+  check:slim:
+    desc: The same, as there are no end-to-end tests; after every change
+    cmds:
+      - uv run --frozen run-checks task lint types test repo
 
   fix:
     desc: Repair what can be repaired

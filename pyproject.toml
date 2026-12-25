@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
+run-checks = "lint_repo.run_checks:main"
 lint-repo = "lint_repo:main"
 
 [dependency-groups]

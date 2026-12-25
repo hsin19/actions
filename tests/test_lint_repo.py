@@ -19,6 +19,17 @@ jobs:
       - uses: {uses}
       - run: echo "{expression}"
 """
+TASKFILE = """\
+version: '3'
+
+tasks:
+  check:
+    - task: check:slim
+  check:slim:
+    - run-checks task lint test
+  fix:
+    - echo
+"""
 SINGLE_QUOTES = '\n[tool.ruff.format]\nquote-style = "single"\n'
 
 GOOD = {
@@ -35,6 +46,7 @@ GOOD = {
     "web/worker/tsconfig.json": '{"extends": "../tsconfig.json", "compilerOptions": {"types": []}}',
     "web/worker/tsconfig.all.json": '{"files": [], "references": [{"path": "./tsconfig.json"}]}',
     "web/theirs.json": '{"formatted":    "by vp"}\n',
+    "Taskfile.yml": TASKFILE,
 }
 # What to plant, and what has to be said about it.
 BAD = {
@@ -73,6 +85,10 @@ BAD = {
         '  "compilerOptions": {"strict": true,},\n}\n',
         "web/tsconfig.app.json: noUncheckedIndexedAccess has to be true",
     ),
+    "Taskfile.yml": (
+        'version: "3"\n\ntasks:\n  check:\n    - echo\n',
+        "Taskfile.yml lacks check:slim, fix, run-checks",
+    ),
 }
 
 
@@ -104,6 +120,11 @@ def test_reports(name: str, report: str) -> None:
     assert BAD[name][1] in report
 
 
+def test_reports_a_command_missing_from_package_json(tmp_path: Path) -> None:
+    result = lint(tmp_path, {"package.json": '{ "scripts": { "check": "run-checks", "fix": "x" } }\n'})
+    assert "package.json lacks check:slim" in result.stdout
+
+
 def test_fix_repairs_layout_pins_and_copies(tmp_path: Path) -> None:
     # Git reads this folder instead of GitHub, so the action's releases are the ones made here.
     action = tmp_path / "github/someone/tool"
@@ -116,7 +137,7 @@ def test_fix_repairs_layout_pins_and_copies(tmp_path: Path) -> None:
     commit = subprocess.check_output([*git, "rev-parse", "v2.10.0^{}"], text=True).strip()
 
     by_hand = {name for name in BAD if name.endswith(("pyproject.toml", "tsconfig.app.json"))} | {
-        *("quoting.sh", "no-extension", "race.sh", "braces.sh", ".github/workflows/expression.yml")
+        *("quoting.sh", "no-extension", "race.sh", "braces.sh", ".github/workflows/expression.yml", "Taskfile.yml")
     }
     repository = tmp_path / "repository"
     result = lint(

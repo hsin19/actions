@@ -1,7 +1,7 @@
 """Holds every repository to one standard, on a laptop and in CI alike.
 
 It covers what no language's own tools do: shell scripts, GitHub workflows, documents and config files, and whether the
-settings the repositories share are still the same. The versions and the style are decided here, once.
+settings and the commands the repositories share are still the same. The versions and the style are decided here, once.
 """
 
 import argparse
@@ -37,6 +37,11 @@ PINNED = re.compile(r"\./|hsin19/|\S+@[0-9a-f]{40} # v?\d")
 UNPINNED_WHY = (
     "Pin an action to a commit, <action>@<40-digit commit> # v<version>: a tag can be moved to other code, which "
     "then runs with this repository's secrets. Dependabot updates both. lint-repo --fix looks the commit up."
+)
+COMMANDS = ("check", "check:slim", "fix")
+COMMANDS_WHY = (
+    "Every repository has the same three commands. check:slim is for after every change: all of check but the "
+    "end-to-end tests, through run-checks. check is for before a pull request: all that CI runs. fix repairs."
 )
 DRIFTED_WHY = (
     "Not what the repositories agreed on, which hsin19/actions keeps in src/lint_repo (copied, required). Change it "
@@ -226,12 +231,26 @@ def shared_settings(files: list[str], fix: bool) -> Problems:
     return listed(DRIFTED_WHY, drifted)
 
 
+def commands(files: list[str], fix: bool) -> Problems:
+    # The first of these that is there has the repository's commands. Without either there are none to compare.
+    file = next((name for name in ("Taskfile.yml", "package.json") if name in files), None)
+    if not file:
+        return []
+    text = Path(file).read_text()
+    named = json.loads(text).get("scripts", {}) if file == "package.json" else re.findall(r"^  (\S+):", text, re.M)
+    lacks = [name for name in COMMANDS if name not in named]
+    if "run-checks" not in text:
+        lacks.append("run-checks")
+    return listed(COMMANDS_WHY, [f"{file} lacks {', '.join(lacks)}"] if lacks else [])
+
+
 CHECKS: dict[str, Callable[[list[str], bool], Problems]] = {
     "shell scripts": shell_scripts,
     "workflows": workflows,
     "documents and config files": documents,
     "Python scripts": python_scripts,
     "shared settings": shared_settings,
+    "commands": commands,
 }
 
 

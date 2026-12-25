@@ -1,7 +1,7 @@
 # actions
 
-What my repositories share: a workflow that merges Dependabot's pull requests, and `lint-repo`,
-which holds them all to one standard.
+What my repositories share: a workflow that merges Dependabot's pull requests, `lint-repo`,
+which holds them all to one standard, and `run-checks`, which runs their checks.
 
 ## Dependabot auto-merge
 
@@ -108,25 +108,48 @@ Checks what no language's own tools cover, the same way on a laptop and in CI:
 - **Shared settings**: the files in [`src/lint_repo/copied`](src/lint_repo/copied) are the same in
   every repository that has them, and a project that configures ruff, mypy, or the TypeScript
   compiler has at least the settings in [`src/lint_repo/required`](src/lint_repo/required).
+- **Commands**: `check`, `check:slim`, and `fix`, in `Taskfile.yml` or `package.json`
+  ([below](#the-commands)).
 
 It needs [uv](https://docs.astral.sh/uv/) and Node.js, and finds the files through git, so a
 repository has nothing to list:
 
 ```bash
-uvx --from git+https://github.com/hsin19/actions@v1 lint-repo        # report
-uvx --from git+https://github.com/hsin19/actions@v1 lint-repo --fix  # repair, then report the rest
+uvx --from git+https://github.com/hsin19/actions@<commit> lint-repo        # report
+uvx --from git+https://github.com/hsin19/actions@<commit> lint-repo --fix  # repair, then report the rest
 ```
 
-A repository runs the first as a part of its `check` command, the second as a part of `fix`. What
-does not fit is excused where the tool itself looks for it: a `# shellcheck disable=` line,
+With a commit, uvx answers from its cache. With a tag it asks GitHub every time, which takes a
+second and fails offline.
+
+What does not fit is excused where the tool itself looks for it: a `# shellcheck disable=` line,
 `.github/actionlint.yaml`, or `.prettierignore`, which oxfmt reads too.
+
+### The commands
+
+- **`check:slim`** runs after every change: all of `check` but the end-to-end tests, at the same
+  time, in at most 30 seconds.
+- **`check`** runs before a pull request: all that CI runs. Without end-to-end tests it is the same
+  as `check:slim`.
+- **`fix`** repairs what can be repaired.
+
+`check:slim` goes through `run-checks`:
+
+```bash
+uvx --from git+https://github.com/hsin19/actions@<commit> run-checks "pnpm run" format:check lint test
+uvx --from git+https://github.com/hsin19/actions@<commit> run-checks task build then test:unit test:repo
+```
+
+The first argument is what runs a check, the others are the checks: all at the same time, except
+that those after a `then` wait for those before it. It prints how long each took and the output of
+those that failed, and when the whole took over 30 seconds, which were the slowest.
 
 ### Changing the standard
 
 The versions of the tools are in [`pyproject.toml`](pyproject.toml) and, for oxfmt, in
-[`src/lint_repo/__init__.py`](src/lint_repo/__init__.py). A change reaches the repositories when
-the `v1` tag moves. Their next check then fails until `lint-repo --fix` has been run, so go through
-all of them right after moving it.
+[`src/lint_repo/__init__.py`](src/lint_repo/__init__.py). A change reaches a repository when its
+commit is replaced with the new one and `fix` has been run, so go through all of them right after
+merging it.
 
 ## Developing
 
