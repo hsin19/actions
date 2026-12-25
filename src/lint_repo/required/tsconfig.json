@@ -1,0 +1,10 @@
+// What every tsconfig that sets compiler options has to say, itself or through a file it extends. A package's or a
+// framework's config does not count: its next release may say something else.
+{
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true
+  }
+}

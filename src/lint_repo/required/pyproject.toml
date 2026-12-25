@@ -1,5 +1,5 @@
-# What every pyproject.toml that configures ruff or mypy has to say. It may say more, never less. Python scripts that
-# belong to no project are linted with this file itself.
+# What every pyproject.toml that configures ruff or mypy has to say. Python scripts that belong to no project are
+# linted with this file itself.
 [tool.ruff]
 line-length = 120
 

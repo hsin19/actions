@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 LINT_REPO = Path(sys.executable).with_name("lint-repo")
-SHARED = Path(__file__).parent.parent / "src/lint_repo/shared"
+COPIED, REQUIRED = (Path(__file__).parent.parent / "src/lint_repo" / folder for folder in ("copied", "required"))
 COMMIT = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 WORKFLOW = """\
 on: push
@@ -26,11 +26,14 @@ GOOD = {
     ".github/workflows/ok.yml": WORKFLOW.format(uses=f"actions/checkout@{COMMIT} # v7.0.1", expression="hello"),
     ".github/workflows/own.yml": WORKFLOW.format(uses="./.github/actions/x", expression="hello"),
     "ok.md": "# Title\n\n- one\n  - two\n",
-    "project/pyproject.toml": (SHARED / "pyproject.toml").read_text() + SINGLE_QUOTES,
+    "project/pyproject.toml": (REQUIRED / "pyproject.toml").read_text() + SINGLE_QUOTES,
     "project/own_style.py": "print('linted by the project itself')\n",
     "script.py": '"""全形標點，沒問題。"""\n',
     "pnpm-lock.yaml": 'lockfileVersion:    "9.0"\n',
-    "web/vite.shared.ts": (SHARED / "vite.shared.ts").read_text(),
+    "web/vite.shared.ts": (COPIED / "vite.shared.ts").read_text(),
+    "web/tsconfig.json": (REQUIRED / "tsconfig.json").read_text(),
+    "web/worker/tsconfig.json": '{"extends": "../tsconfig.json", "compilerOptions": {"types": []}}',
+    "web/worker/tsconfig.all.json": '{"files": [], "references": [{"path": "./tsconfig.json"}]}',
     "web/theirs.json": '{"formatted":    "by vp"}\n',
 }
 # What to plant, and what has to be said about it.
@@ -56,12 +59,20 @@ BAD = {
     "config.yaml": ('a:    "1"\n', "config.yaml"),
     "imports.py": ("import sys\nimport os\n\nprint(os, sys)\n", "I001"),
     "layout.py": ("print( 1 )\n", "+print(1)"),
-    "width/pyproject.toml": ("[tool.ruff]\nline-length = 100\n", "width/pyproject.toml: tool.ruff.line-length is 100"),
+    "width/pyproject.toml": (
+        "[tool.ruff]\nline-length = 100\n",
+        "width/pyproject.toml: ruff.line-length has to be 120",
+    ),
     "codes/pyproject.toml": (
         '[tool.mypy]\nstrict = true\nenable_error_code = ["exhaustive-match"]\n',
-        "codes/pyproject.toml: tool.mypy.enable_error_code lacks ignore-without-code, unused-awaitable",
+        "codes/pyproject.toml: mypy.enable_error_code lacks ignore-without-code, unused-awaitable",
     ),
-    "web/vite.shared.ts": ("export const fmt = {};\n", "web/vite.shared.ts"),
+    "web/vite.shared.ts": ("export const fmt = {};\n", "web/vite.shared.ts: lint-repo --fix copies it"),
+    "web/tsconfig.app.json": (
+        '{\n  // "comment"\n  "extends": "@tsconfig/svelte/tsconfig.json",\n'
+        '  "compilerOptions": {"strict": true,},\n}\n',
+        "web/tsconfig.app.json: noUncheckedIndexedAccess has to be true",
+    ),
 }
 
 
@@ -104,7 +115,7 @@ def test_fix_repairs_layout_pins_and_copies(tmp_path: Path) -> None:
         subprocess.run([*git, "-c", "tag.gpgsign=false", "tag", "-a", version, "-m", version], check=True)
     commit = subprocess.check_output([*git, "rev-parse", "v2.10.0^{}"], text=True).strip()
 
-    by_hand = {name for name in BAD if name.endswith("pyproject.toml")} | {
+    by_hand = {name for name in BAD if name.endswith(("pyproject.toml", "tsconfig.app.json"))} | {
         *("quoting.sh", "no-extension", "race.sh", "braces.sh", ".github/workflows/expression.yml")
     }
     repository = tmp_path / "repository"

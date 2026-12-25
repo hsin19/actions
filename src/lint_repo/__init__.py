@@ -5,6 +5,7 @@ settings the repositories share are still the same. The versions and the style a
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -17,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).parent
-SHARED = HERE / "shared"
+# Files each repository has its own copy of, and settings it has to have among its own.
+COPIED, REQUIRED = HERE / "copied", HERE / "required"
 # The version Vite+ ships, which formats the documents of the TypeScript repositories.
 OXFMT = "oxfmt@0.83.0"
 SHELLCHECK = ("shellcheck", "--external-sources", "--source-path=SCRIPTDIR")
@@ -28,6 +30,8 @@ UNBRACED_WHY = (
     "A variable directly before a non-ASCII character needs braces, ${name}: macOS's bash 3.2 takes the "
     "character for a part of the name, and stops only when it runs that line."
 )
+# A string, or a comment outside of one.
+JSON_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 USES = re.compile(r"^(\s*(?:- )?uses: )(\S+).*")
 PINNED = re.compile(r"\./|hsin19/|\S+@[0-9a-f]{40} # v?\d")
 UNPINNED_WHY = (
@@ -35,8 +39,8 @@ UNPINNED_WHY = (
     "then runs with this repository's secrets. Dependabot updates both. lint-repo --fix looks the commit up."
 )
 DRIFTED_WHY = (
-    "Not the standard the repositories share, which hsin19/actions keeps in src/lint_repo/shared. Change it there, for "
-    "all of them; what only this project needs goes in its own config."
+    "Not what the repositories agreed on, which hsin19/actions keeps in src/lint_repo (copied, required). Change it "
+    "there, for all of them; what only this project needs goes in its own config, on top of it."
 )
 
 Problems = list[str]
@@ -156,7 +160,7 @@ def python_scripts(files: list[str], fix: bool) -> Problems:
     ]
     if not chosen:
         return []
-    settings = ("--quiet", "--config", str(SHARED / "pyproject.toml"))
+    settings = ("--quiet", "--config", str(REQUIRED / "pyproject.toml"))
     if fix:
         run("ruff", "check", *settings, "--fix", *chosen)
         run("ruff", "format", *settings, *chosen)
@@ -168,10 +172,28 @@ def tools(pyproject: str | Path) -> dict[str, Any]:
     return settings
 
 
-def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = "") -> Problems:
-    """What `actual` says differently, or not at all. What it says beyond the standard is its own business."""
+def tsconfig(file: Path) -> dict[str, Any]:
+    text = JSON_COMMENT.sub(lambda match: match[1] or "", file.read_text())
+    config: dict[str, Any] = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+    return config
+
+
+def compiler_options(file: Path) -> dict[str, Any]:
+    """What a tsconfig sets itself and through the files it extends, but not what a package brings."""
+    config = tsconfig(file)
+    extended = config.get("extends", [])
+    options: dict[str, Any] = {}
+    for name in [extended] if isinstance(extended, str) else extended:
+        if name.startswith("."):
+            options |= compiler_options(file.parent / name)
+    options |= config.get("compilerOptions", {})
+    return options
+
+
+def differences(required: dict[str, Any], actual: dict[str, Any], path: str = "") -> Problems:
+    """What `actual` says differently, or not at all. What it says on top of that is its own business."""
     found = []
-    for key, value in standard.items():
+    for key, value in required.items():
         name = f"{path}.{key}".lstrip(".")
         if isinstance(value, dict):
             found += differences(value, actual.get(key, {}), name)
@@ -179,24 +201,28 @@ def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = ""
             if missing := [each for each in value if each not in actual.get(key, [])]:
                 found.append(f"{name} lacks {', '.join(missing)}")
         elif actual.get(key) != value:
-            found.append(f"{name} is {actual.get(key)}, not {value}")
+            found.append(f"{name} has to be {json.dumps(value)}")
     return found
 
 
 def shared_settings(files: list[str], fix: bool) -> Problems:
     drifted = []
-    python = tools(SHARED / "pyproject.toml")
+    python = tools(REQUIRED / "pyproject.toml")
+    typescript = compiler_options(REQUIRED / "tsconfig.json")
     for file in map(Path, files):
-        original = SHARED / file.name
+        original = COPIED / file.name
+        found: Problems = []
         if file.name == "pyproject.toml":
             configured = tools(file)
-            standard = {tool: settings for tool, settings in python.items() if tool in configured}
-            drifted += [f"{file}: tool.{difference}" for difference in differences(standard, configured)]
+            found = differences({tool: rules for tool, rules in python.items() if tool in configured}, configured)
+        elif re.fullmatch(r"tsconfig.*\.json", file.name) and "compilerOptions" in tsconfig(file):
+            found = differences(typescript, compiler_options(file))
         elif original.is_file() and file.read_bytes() != original.read_bytes():
             if fix:
                 shutil.copyfile(original, file)
             else:
-                drifted.append(f"{file}: lint-repo --fix copies it")
+                found = ["lint-repo --fix copies it"]
+        drifted += [f"{file}: {each}" for each in found]
     return listed(DRIFTED_WHY, drifted)
 
 
