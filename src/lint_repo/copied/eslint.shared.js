@@ -41,7 +41,7 @@ const preferVitePlusImports = {
 };
 
 /**
- * @param {{ tsconfigRootDir: string, svelteConfig?: import("@sveltejs/kit").Config | import("@sveltejs/vite-plugin-svelte").SvelteConfig }} project
+ * @param {{ tsconfigRootDir: string, svelteConfig?: object }} project
  */
 export function shared({ tsconfigRootDir, svelteConfig }) {
     const typed = { projectService: true, tsconfigRootDir, extraFileExtensions: [".svelte"] };
@@ -67,6 +67,9 @@ export function shared({ tsconfigRootDir, svelteConfig }) {
             languageOptions: { parserOptions: typed },
             rules: {
                 "@typescript-eslint/no-unused-vars": unusedVars,
+                // `delete record[key]` is how a record loses a key; the rule only moves it to
+                // Reflect.deleteProperty.
+                "@typescript-eslint/no-dynamic-delete": "off",
                 // `() => close()` reads fine; the hazard is using the result of a void call.
                 "@typescript-eslint/no-confusing-void-expression": [
                     "error",
