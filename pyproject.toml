@@ -4,13 +4,18 @@ version = "0"
 description = "Lints what every repository has: shell scripts, GitHub workflows, documents and config files"
 requires-python = ">=3.12"
 # Exact versions: this is the one place that decides them for every repository.
-dependencies = ["actionlint-py==1.7.12.25", "shellcheck-py==0.12.0.1", "shfmt-py==4.3.0"]
+dependencies = [
+    "actionlint-py==1.7.12.25",
+    "ruff==0.17.8",
+    "shellcheck-py==0.12.0.1",
+    "shfmt-py==4.3.0",
+]
 
 [project.scripts]
 lint-repo = "lint_repo:main"
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff"]
+dev = ["mypy", "pytest"]
 
 [build-system]
 requires = ["uv_build>=0.9,<1"]
@@ -21,6 +26,7 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "UP", "B", "SIM", "I", "N", "RUF", "PT", "DTZ"]
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 strict = true

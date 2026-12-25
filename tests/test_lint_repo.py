@@ -19,13 +19,16 @@ jobs:
       - uses: {uses}
       - run: echo "{expression}"
 """
+SINGLE_QUOTES = '\n[tool.ruff.format]\nquote-style = "single"\n'
 
 GOOD = {
     "ok.sh": '#!/bin/bash\n# not $HOME中文\nif true; then\n    echo "${HOME}中文"\nfi\n',
     ".github/workflows/ok.yml": WORKFLOW.format(uses=f"actions/checkout@{COMMIT} # v7.0.1", expression="hello"),
     ".github/workflows/own.yml": WORKFLOW.format(uses="./.github/actions/x", expression="hello"),
     "ok.md": "# Title\n\n- one\n  - two\n",
-    "pyproject.toml": (SHARED / "pyproject.toml").read_text() + '\n[tool.ruff.format]\nquote-style = "double"\n',
+    "project/pyproject.toml": (SHARED / "pyproject.toml").read_text() + SINGLE_QUOTES,
+    "project/own_style.py": "print('linted by the project itself')\n",
+    "script.py": '"""全形標點，沒問題。"""\n',
     "pnpm-lock.yaml": 'lockfileVersion:    "9.0"\n',
     "web/vite.shared.ts": (SHARED / "vite.shared.ts").read_text(),
     "web/theirs.json": '{"formatted":    "by vp"}\n',
@@ -51,7 +54,13 @@ BAD = {
     ),
     "table.md": ("|a|b|\n|-|-|\n|long|1|\n", "table.md"),
     "config.yaml": ('a:    "1"\n', "config.yaml"),
-    "py/pyproject.toml": ("[tool.ruff]\nline-length = 100\n", "tool.ruff.line-length is 100, not 120"),
+    "imports.py": ("import sys\nimport os\n\nprint(os, sys)\n", "I001"),
+    "layout.py": ("print( 1 )\n", "+print(1)"),
+    "width/pyproject.toml": ("[tool.ruff]\nline-length = 100\n", "width/pyproject.toml: tool.ruff.line-length is 100"),
+    "codes/pyproject.toml": (
+        '[tool.mypy]\nstrict = true\nenable_error_code = ["exhaustive-match"]\n',
+        "codes/pyproject.toml: tool.mypy.enable_error_code lacks ignore-without-code, unused-awaitable",
+    ),
     "web/vite.shared.ts": ("export const fmt = {};\n", "web/vite.shared.ts"),
 }
 
@@ -95,11 +104,13 @@ def test_fix_repairs_layout_pins_and_copies(tmp_path: Path) -> None:
         subprocess.run([*git, "-c", "tag.gpgsign=false", "tag", "-a", version, "-m", version], check=True)
     commit = subprocess.check_output([*git, "rev-parse", "v2.10.0^{}"], text=True).strip()
 
-    repairable = ("indent.sh", ".github/workflows/tag.yml", ".github/actions/x/action.yml", "table.md", "config.yaml")
+    by_hand = {name for name in BAD if name.endswith("pyproject.toml")} | {
+        *("quoting.sh", "no-extension", "race.sh", "braces.sh", ".github/workflows/expression.yml")
+    }
     repository = tmp_path / "repository"
     result = lint(
         repository,
-        {name: BAD[name][0] for name in (*repairable, "web/vite.shared.ts")},
+        {name: content for name, (content, _) in BAD.items() if name not in by_hand},
         "--fix",
         GIT_CONFIG_COUNT="1",
         GIT_CONFIG_KEY_0=f"url.file://{tmp_path}/github/.insteadOf",

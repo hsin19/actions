@@ -104,6 +104,7 @@ Checks what no language's own tools cover, the same way on a laptop and in CI:
 - **Workflows**: actionlint, and every action from someone else pinned to a commit.
 - **Documents and config files**: oxfmt on Markdown, JSON, YAML, and TOML, except in projects that
   format their own with Vite+.
+- **Python scripts**: ruff on those that belong to no project; a project lints its own.
 - **Shared settings**: `vite.shared.ts` and `eslint.shared.js` are equal to the originals in
   [`src/lint_repo/shared`](src/lint_repo/shared), and a project that configures ruff or mypy has the
   settings of the [`pyproject.toml`](src/lint_repo/shared/pyproject.toml) there.

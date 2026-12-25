@@ -146,6 +146,28 @@ def documents(files: list[str], fix: bool) -> Problems:
     return failure(*oxfmt, "--check", *chosen)
 
 
+def python_scripts(files: list[str], fix: bool) -> Problems:
+    # A project that configures ruff lints its own.
+    projects = [Path(file).parent for file in files if Path(file).name == "pyproject.toml" and "ruff" in tools(file)]
+    chosen = [
+        file
+        for file in files
+        if file.endswith(".py") and not any(Path(file).is_relative_to(project) for project in projects)
+    ]
+    if not chosen:
+        return []
+    settings = ("--quiet", "--config", str(SHARED / "pyproject.toml"))
+    if fix:
+        run("ruff", "check", *settings, "--fix", *chosen)
+        run("ruff", "format", *settings, *chosen)
+    return failure("ruff", "check", *settings, *chosen) + failure("ruff", "format", *settings, "--diff", *chosen)
+
+
+def tools(pyproject: str | Path) -> dict[str, Any]:
+    settings: dict[str, Any] = tomllib.loads(Path(pyproject).read_text()).get("tool", {})
+    return settings
+
+
 def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = "") -> Problems:
     """What `actual` says differently, or not at all. What it says beyond the standard is its own business."""
     found = []
@@ -153,6 +175,9 @@ def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = ""
         name = f"{path}.{key}".lstrip(".")
         if isinstance(value, dict):
             found += differences(value, actual.get(key, {}), name)
+        elif isinstance(value, list):
+            if missing := [each for each in value if each not in actual.get(key, [])]:
+                found.append(f"{name} lacks {', '.join(missing)}")
         elif actual.get(key) != value:
             found.append(f"{name} is {actual.get(key)}, not {value}")
     return found
@@ -160,13 +185,13 @@ def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = ""
 
 def shared_settings(files: list[str], fix: bool) -> Problems:
     drifted = []
-    python = tomllib.loads((SHARED / "pyproject.toml").read_text())["tool"]
+    python = tools(SHARED / "pyproject.toml")
     for file in map(Path, files):
         original = SHARED / file.name
         if file.name == "pyproject.toml":
-            tools = tomllib.loads(file.read_text()).get("tool", {})
-            configured = {tool: settings for tool, settings in python.items() if tool in tools}
-            drifted += [f"{file}: tool.{difference}" for difference in differences(configured, tools)]
+            configured = tools(file)
+            standard = {tool: settings for tool, settings in python.items() if tool in configured}
+            drifted += [f"{file}: tool.{difference}" for difference in differences(standard, configured)]
         elif original.is_file() and file.read_bytes() != original.read_bytes():
             if fix:
                 shutil.copyfile(original, file)
@@ -179,6 +204,7 @@ CHECKS: dict[str, Callable[[list[str], bool], Problems]] = {
     "shell scripts": shell_scripts,
     "workflows": workflows,
     "documents and config files": documents,
+    "Python scripts": python_scripts,
     "shared settings": shared_settings,
 }
 

@@ -204,6 +204,7 @@ version = "0"
 source = { editable = "." }
 dependencies = [
     { name = "actionlint-py" },
+    { name = "ruff" },
     { name = "shellcheck-py" },
     { name = "shfmt-py" },
 ]
@@ -212,12 +213,12 @@ dependencies = [
 dev = [
     { name = "mypy" },
     { name = "pytest" },
-    { name = "ruff" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "actionlint-py", specifier = "==1.7.12.25" },
+    { name = "ruff", specifier = "==0.17.8" },
     { name = "shellcheck-py", specifier = "==0.12.0.1" },
     { name = "shfmt-py", specifier = "==4.3.0" },
 ]
@@ -226,7 +227,6 @@ requires-dist = [
 dev = [
     { name = "mypy" },
     { name = "pytest" },
-    { name = "ruff" },
 ]
 
 [[package]]

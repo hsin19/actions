@@ -15,7 +15,7 @@ tasks:
   fix:
     desc: Repair what can be repaired
     cmds:
-      - uv run --frozen ruff check --fix .
+      - uv run --frozen ruff check --fix --exit-zero .
       - uv run --frozen ruff format .
       - uv run --frozen lint-repo --fix
 
