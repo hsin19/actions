@@ -12,3 +12,17 @@ updates:
         applies-to: security-updates
         patterns:
           - '*'
+
+  # The tools lint-repo runs, and those that check lint-repo itself. A new version reaches the other
+  # repositories only when the v1 tag moves.
+  - package-ecosystem: 'uv'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 7
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'

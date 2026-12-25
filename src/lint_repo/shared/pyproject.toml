@@ -1,0 +1,11 @@
+# What every pyproject.toml that configures ruff or mypy has to say. A rule only one project needs goes in its
+# extend-select, an exception in its ignore or per-file-ignores.
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "UP", "B", "SIM", "I", "N", "RUF", "PT", "DTZ"]
+
+[tool.mypy]
+strict = true
+enable_error_code = ["exhaustive-match", "ignore-without-code", "unused-awaitable"]

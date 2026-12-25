@@ -1,0 +1,207 @@
+"""Holds every repository to one standard, on a laptop and in CI alike.
+
+It covers what no language's own tools do: shell scripts, GitHub workflows, documents and config files, and whether the
+settings the repositories share are still the same. The versions and the style are decided here, once.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).parent
+SHARED = HERE / "shared"
+# The version Vite+ ships, which formats the documents of the TypeScript repositories.
+OXFMT = "oxfmt@0.83.0"
+SHELLCHECK = ("shellcheck", "--external-sources", "--source-path=SCRIPTDIR")
+SHFMT = ("shfmt", "--indent=4", "--case-indent", "--binary-next-line")
+
+UNBRACED = re.compile(rb"(?<!\\)\$[A-Za-z_]\w*[\x80-\xff]")
+UNBRACED_WHY = (
+    "A variable directly before a non-ASCII character needs braces, ${name}: macOS's bash 3.2 takes the "
+    "character for a part of the name, and stops only when it runs that line."
+)
+USES = re.compile(r"^(\s*(?:- )?uses: )(\S+).*")
+PINNED = re.compile(r"\./|hsin19/|\S+@[0-9a-f]{40} # v?\d")
+UNPINNED_WHY = (
+    "Pin an action to a commit, <action>@<40-digit commit> # v<version>: a tag can be moved to other code, which "
+    "then runs with this repository's secrets. Dependabot updates both. lint-repo --fix looks the commit up."
+)
+DRIFTED_WHY = (
+    "Not the standard the repositories share, which hsin19/actions keeps in src/lint_repo/shared. Change it there, for "
+    "all of them; what only this project needs goes in its own config."
+)
+
+Problems = list[str]
+
+
+def run(*command: str) -> subprocess.CompletedProcess[str]:
+    # The tools this package pins are next to its Python. First in PATH, because actionlint looks shellcheck up there.
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+    return subprocess.run(command, capture_output=True, text=True, check=False, env={**os.environ, "PATH": path})
+
+
+def failure(*command: str) -> Problems:
+    result = run(*command)
+    return [(result.stdout + result.stderr).strip()] if result.returncode else []
+
+
+def listed(why: str, found: Sequence[str]) -> Problems:
+    return ["\n".join([why, *found])] if found else []
+
+
+def is_shell(file: str) -> bool:
+    if file.endswith((".sh", ".bash")):
+        return True
+    with open(file, "rb") as opened:
+        return re.match(rb"#!.*(?:/|env )(?:ba)?sh\s", opened.readline(200)) is not None
+
+
+def shell_scripts(files: list[str], fix: bool) -> Problems:
+    scripts = [file for file in files if is_shell(file)]
+    if not scripts:
+        return []
+    if fix:
+        run(*SHFMT, "--write", *scripts)
+    # One shellcheck uses one core.
+    cores = min(os.cpu_count() or 1, len(scripts))
+    with ThreadPoolExecutor(cores) as pool:
+        batches = pool.map(lambda start: failure(*SHELLCHECK, *scripts[start::cores]), range(cores))
+    problems = [problem for batch in batches for problem in batch] + failure(*SHFMT, "--diff", *scripts)
+
+    unbraced = [
+        f"{script}:{number}: {line.decode(errors='replace').strip()}"
+        for script in scripts
+        for number, line in enumerate(Path(script).read_bytes().splitlines(), 1)
+        if UNBRACED.search(line) and not line.lstrip().startswith(b"#")
+    ]
+    return problems + listed(UNBRACED_WHY, unbraced)
+
+
+def pin(uses: str) -> str | None:
+    """The newest release `uses` allows, as <action>@<commit> # <version>."""
+    action, _, ref = uses.partition("@")
+    repository = "/".join(action.split("/")[:2])
+    releases = {}
+    for row in run("git", "ls-remote", "--tags", f"https://github.com/{repository}").stdout.splitlines():
+        commit, name = row.split("\t")
+        # An annotated tag is listed twice; the second row, with ^{}, has the commit.
+        if version := re.fullmatch(r"refs/tags/(v?\d+(?:\.\d+)*)(?:\^\{\})?", name):
+            releases[version[1]] = commit
+    allowed = [version for version, commit in releases.items() if commit == ref or f"{version}.".startswith(f"{ref}.")]
+    if not allowed:
+        return None
+    newest = max(allowed, key=lambda version: [int(number) for number in version.lstrip("v").split(".")])
+    return f"{action}@{releases[newest]} # {newest}"
+
+
+def workflows(files: list[str], fix: bool) -> Problems:
+    chosen = [file for file in files if re.fullmatch(r"\.github/.+\.ya?ml|(?:.+/)?action\.ya?ml", file)]
+    lines = {file: Path(file).read_text().splitlines(keepends=True) for file in chosen}
+    unpinned = [
+        (file, index, match)
+        for file in chosen
+        for index, line in enumerate(lines[file])
+        if (match := USES.match(line)) and not PINNED.match(line, match.start(2))
+    ]
+    if fix and unpinned:
+        wanted = sorted({match[2] for _, _, match in unpinned})
+        with ThreadPoolExecutor() as pool:
+            pins = dict(zip(wanted, pool.map(pin, wanted), strict=True))
+        for file, index, match in unpinned:
+            if pinned := pins[match[2]]:
+                lines[file][index] = f"{match[1]}{pinned}\n"
+                Path(file).write_text("".join(lines[file]))
+        unpinned = [found for found in unpinned if not pins[found[2][2]]]
+    problems = listed(UNPINNED_WHY, [f"{file}:{index + 1}: {match[2]}" for file, index, match in unpinned])
+    if any(file.startswith(".github/workflows/") for file in chosen):
+        # Not pyflakes: whether it runs would depend on the computer.
+        problems += failure("actionlint", "-no-color", "-pyflakes=")
+    return problems
+
+
+def documents(files: list[str], fix: bool) -> Problems:
+    # A project with Vite+ formats its own.
+    vite = [Path(file).parent for file in files if Path(file).name == "vite.shared.ts"]
+    chosen = [
+        file
+        for file in files
+        if file.endswith((".md", ".json", ".jsonc", ".yml", ".yaml", ".toml"))
+        and not any(Path(file).is_relative_to(project) for project in vite)
+    ]
+    if not chosen:
+        return []
+    if not shutil.which("npx"):
+        return ["Formatting documents needs npx: install Node.js."]
+    oxfmt = ("npx", "--yes", OXFMT, "--no-error-on-unmatched-pattern", "-c", str(HERE / "oxfmtrc.json"))
+    if fix:
+        run(*oxfmt, *chosen)
+    return failure(*oxfmt, "--check", *chosen)
+
+
+def differences(standard: dict[str, Any], actual: dict[str, Any], path: str = "") -> Problems:
+    """What `actual` says differently, or not at all. What it says beyond the standard is its own business."""
+    found = []
+    for key, value in standard.items():
+        name = f"{path}.{key}".lstrip(".")
+        if isinstance(value, dict):
+            found += differences(value, actual.get(key, {}), name)
+        elif actual.get(key) != value:
+            found.append(f"{name} is {actual.get(key)}, not {value}")
+    return found
+
+
+def shared_settings(files: list[str], fix: bool) -> Problems:
+    drifted = []
+    python = tomllib.loads((SHARED / "pyproject.toml").read_text())["tool"]
+    for file in map(Path, files):
+        original = SHARED / file.name
+        if file.name == "pyproject.toml":
+            tools = tomllib.loads(file.read_text()).get("tool", {})
+            configured = {tool: settings for tool, settings in python.items() if tool in tools}
+            drifted += [f"{file}: tool.{difference}" for difference in differences(configured, tools)]
+        elif original.is_file() and file.read_bytes() != original.read_bytes():
+            if fix:
+                shutil.copyfile(original, file)
+            else:
+                drifted.append(f"{file}: lint-repo --fix copies it")
+    return listed(DRIFTED_WHY, drifted)
+
+
+CHECKS: dict[str, Callable[[list[str], bool], Problems]] = {
+    "shell scripts": shell_scripts,
+    "workflows": workflows,
+    "documents and config files": documents,
+    "shared settings": shared_settings,
+}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="lint-repo", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--fix", action="store_true", help="repair what can be repaired, then report the rest")
+    fix: bool = parser.parse_args().fix
+
+    os.chdir(run("git", "rev-parse", "--show-toplevel").stdout.strip() or sys.exit("lint-repo: not a git repository"))
+    listing = run("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout.split("\0")
+    files = [file for file in listing if file and os.path.isfile(file) and not os.path.islink(file)]
+
+    # One at a time when repairing: a workflow gets its pins from one check and its layout from another.
+    with ThreadPoolExecutor(1 if fix else len(CHECKS)) as pool:
+        results = list(pool.map(lambda check: check(files, fix), CHECKS.values()))
+    for name, problems in zip(CHECKS, results, strict=True):
+        print("\n\n".join([f"✗ {name}", *problems]) + "\n" if problems else f"✓ {name}")
+    if any(results):
+        sys.exit(1 if fix else "lint-repo --fix repairs formatting, pins, and copied files; the rest is by hand.")
+
+
+if __name__ == "__main__":
+    main()

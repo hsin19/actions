@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+tasks:
+  default:
+    desc: List the tasks
+    silent: true
+    cmds:
+      - task --list
+
+  check:
+    desc: Everything CI runs
+    deps: [lint, types, test, repo]
+
+  fix:
+    desc: Repair what can be repaired
+    cmds:
+      - uv run --frozen ruff check --fix .
+      - uv run --frozen ruff format .
+      - uv run --frozen lint-repo --fix
+
+  lint:
+    desc: ruff, for both the rules and the format
+    cmds:
+      - uv run --frozen ruff check .
+      - uv run --frozen ruff format --check .
+
+  types:
+    desc: mypy
+    cmds:
+      - uv run --frozen mypy
+
+  test:
+    desc: lint-repo against mistakes planted in throwaway repositories
+    cmds:
+      - uv run --frozen pytest
+
+  repo:
+    desc: lint-repo on this repository
+    cmds:
+      - uv run --frozen lint-repo

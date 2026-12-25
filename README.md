@@ -1,6 +1,7 @@
 # actions
 
-Shared GitHub Actions workflows for my repositories.
+What my repositories share: a workflow that merges Dependabot's pull requests, and `lint-repo`,
+which holds them all to one standard.
 
 ## Dependabot auto-merge
 
@@ -77,7 +78,7 @@ would ship it straight to the deploy untested:
 groups:
   deploy-actions-manual:
     patterns:
-      - 'cloudflare/wrangler-action'
+      - "cloudflare/wrangler-action"
 ```
 
 A single dependency that needs a human look gets a group of its own.
@@ -87,8 +88,45 @@ dependency arrives ungrouped and is merged like any other. To keep those manual 
 group for them:
 
 ```yaml
+groups:
   deploy-actions-security-manual:
     applies-to: security-updates
     patterns:
-      - 'cloudflare/wrangler-action'
+      - "cloudflare/wrangler-action"
 ```
+
+## lint-repo
+
+Checks what no language's own tools cover, the same way on a laptop and in CI:
+
+- **Shell scripts**: ShellCheck, shfmt, and braces around a variable that a non-ASCII character
+  follows.
+- **Workflows**: actionlint, and every action from someone else pinned to a commit.
+- **Documents and config files**: oxfmt on Markdown, JSON, YAML, and TOML, except in projects that
+  format their own with Vite+.
+- **Shared settings**: `vite.shared.ts` and `eslint.shared.js` are equal to the originals in
+  [`src/lint_repo/shared`](src/lint_repo/shared), and a project that configures ruff or mypy has the
+  settings of the [`pyproject.toml`](src/lint_repo/shared/pyproject.toml) there.
+
+It needs [uv](https://docs.astral.sh/uv/) and Node.js, and finds the files through git, so a
+repository has nothing to list:
+
+```bash
+uvx --from git+https://github.com/hsin19/actions@v1 lint-repo        # report
+uvx --from git+https://github.com/hsin19/actions@v1 lint-repo --fix  # repair, then report the rest
+```
+
+A repository runs the first as a part of its `check` command, the second as a part of `fix`. What
+does not fit is excused where the tool itself looks for it: a `# shellcheck disable=` line,
+`.github/actionlint.yaml`, or `.prettierignore`, which oxfmt reads too.
+
+### Changing the standard
+
+The versions of the tools are in [`pyproject.toml`](pyproject.toml) and, for oxfmt, in
+[`src/lint_repo/__init__.py`](src/lint_repo/__init__.py). A change reaches the repositories when
+the `v1` tag moves. Their next check then fails until `lint-repo --fix` has been run, so go through
+all of them right after moving it.
+
+## Developing
+
+`task check` runs what CI runs, `task fix` repairs what it can.
