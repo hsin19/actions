@@ -142,7 +142,8 @@ uvx --from git+https://github.com/hsin19/actions@<commit> run-checks task build 
 
 The first argument is what runs a check, the others are the checks: all at the same time, except
 that those after a `then` wait for those before it. It prints how long each took and the output of
-those that failed, and when the whole took over 30 seconds, which were the slowest.
+those that failed, and when the whole took over 30 seconds, which were the slowest, or that the Mac
+is in Low Power Mode, which can double the time.
 
 ### Changing the standard
 

@@ -7,7 +7,9 @@ The first argument is what runs a check, the others are the checks. Those after 
 """
 
 import os
+import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +26,14 @@ def environment() -> dict[str, str]:
     own = str(Path(sys.executable).parent)
     path = [folder for folder in os.environ.get("PATH", "").split(os.pathsep) if folder != own]
     return {**os.environ, "PATH": os.pathsep.join(path)}
+
+
+def low_power() -> bool:
+    """Whether this is a Mac saving its battery, which can double every time."""
+    if not shutil.which("pmset"):
+        return False
+    settings = subprocess.run(["pmset", "-g"], capture_output=True, text=True, check=False).stdout
+    return re.search(r"lowpowermode\s+1\b", settings) is not None
 
 
 def main() -> None:
@@ -74,6 +84,12 @@ def main() -> None:
     print(f"✓ Passed in {total:.0f}s")
     # Nobody waits in front of CI, and its computers are slower.
     if total > LIMIT and not os.environ.get("CI"):
+        if low_power():
+            print(
+                f"⚠ That is over {LIMIT}s, but this Mac is in Low Power Mode, which can double the time. "
+                "Measure again without it before changing anything."
+            )
+            return
         slowest = sorted(took, key=lambda step: took[step], reverse=True)[:3]
         print(
             f"⚠ That is over {LIMIT}s, too long to run after every change. The slowest: "
