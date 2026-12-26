@@ -28,7 +28,7 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
     """What it did, and what the lights say: `Merged` is green, both are only green or grey, or `Decide` is red."""
     # Each list is what happens in turn, and its last item is what goes on for good.
     usual = {"pr": ["OPEN head MERGEABLE"], "main": [[]], "merging": ["done"], "dependabot": ["takes"]}
-    start = {"kind": "npm_and_yarn", "by": [DEPENDABOT], "did": [], "asked": [], "clock": 0}
+    start = {"kind": "npm_and_yarn", "by": [DEPENDABOT], "gone": 0, "did": [], "asked": [], "clock": 0}
     world = usual | start | world
     (folder / "world.json").write_text(json.dumps(world))
     stand_in = f'exec "{sys.executable}" -IS "{ROOT}/tests/stand_in_gh.py"'
@@ -67,6 +67,8 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
         pytest.param({"main": [OTHER]}, ["merge"], "merged", id="another update changed other files"),
         pytest.param({"main": [OTHER], "by": [DEPENDABOT, "me"]}, ["ask"], "left", id="a person changed other files"),
         pytest.param({"main": [OTHER], "by": [None]}, ["ask"], "left", id="someone without an account did"),
+        pytest.param({"main": [OTHER], "by": [f"{DEPENDABOT} and me"]}, ["ask"], "left", id="a person did in its PR"),
+        pytest.param({"gone": 1}, ["ask"], "left", id="a force-push took a commit away from main"),
         pytest.param({"main": [OTHER], "by": ["me"] + [DEPENDABOT] * 250}, ["ask"], "left", id="GitHub lists not all"),
         pytest.param({"main": [SHARED]}, ["ask"], "left", id="another update changed a file of the PR"),
         pytest.param({"main": [RENAMED]}, ["ask"], "left", id="main renamed a file of the PR"),
@@ -84,6 +86,7 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
         ),
         pytest.param({"pr": ["OPEN newer MERGEABLE"]}, [], "left", id="pushed to since"),
         pytest.param({"pr": ["CLOSED head UNKNOWN"]}, [], "left", id="closed, as another PR replaced it"),
+        pytest.param({"pr": ["MERGED head UNKNOWN"]}, [], "merged", id="merged by hand"),
     ],
 )
 def test_merges_only_what_the_checks_have_covered(
@@ -114,9 +117,15 @@ def test_asks_until_dependabot_reacts(dependabot: list[str], requests: int, tmp_
             "left",
             id="in the same lines",
         ),
+        pytest.param(
+            {"merging": ["refused"], "pr": ["OPEN head MERGEABLE", "MERGED head UNKNOWN"]},
+            ["merge"],
+            "merged",
+            id="it did merge, and reported an error",
+        ),
     ],
 )
-def test_looks_again_when_main_moves_at_the_moment_of_merging(
+def test_looks_again_when_github_reports_an_error_on_merging(
     world: dict[str, Any], did: list[str], lights: str, tmp_path: Path
 ) -> None:
     assert decide(tmp_path, world) == (did, lights)

@@ -22,6 +22,11 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One PR at a time: two that turn green at the same moment would both find the base unchanged, and nothing
+    # would have checked them together. Without `queue: max`, GitHub lets one wait and cancels the others.
+    concurrency:
+      group: dependabot-automerge
+      queue: max
     outputs:
       merged: ${{ steps.decide.outputs.merged }}
     # Everything below authenticates with the caller's PAT, so the caller's GITHUB_TOKEN needs no
@@ -78,10 +83,11 @@ jobs:
             for _ in {1..6}; do
               info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
               read -r pr_state head mergeable <<< "$info"
-              [ "$pr_state $mergeable" = "OPEN UNKNOWN" ] || break
+              [ "$info" = "OPEN $HEAD_SHA UNKNOWN" ] || break
               sleep 5
             done
             if [ "$pr_state" != OPEN ]; then
+              [ "$pr_state" != MERGED ] || echo "merged=true" >> "$GITHUB_OUTPUT"
               say notice "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
               exit 0
             elif [ "$head" != "$HEAD_SHA" ]; then
@@ -94,7 +100,10 @@ jobs:
 
             base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
             since=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tested_base...$base")
-            by_people=$(jq '.total_commits - ([.commits[] | select(.author.login == "dependabot[bot]")] | length)' <<< "$since")
+            # Also what they pushed to a PR of Dependabot's, where squashing makes them a mere co-author, and what
+            # they took away with a force-push.
+            by_people=$(jq '.behind_by + .total_commits - ([.commits[] | select(.author.login == "dependabot[bot]"
+              and (.commit.message | test("\nco-authored-by: (?!dependabot\\[bot\\] )"; "i") | not))] | length)' <<< "$since")
             base_files=$(jq -r ".files | $names" <<< "$since" | sort -u)
             shared=$(comm -12 <(echo "$pr_files") <(echo "$base_files"))
             # Images and actions have no lockfile to break: each is a line of its own.
@@ -105,7 +114,7 @@ jobs:
                 echo "merged=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              # Mostly because another PR was merged at the same moment: look at the base again.
+              # Mostly because the base has moved at the same moment: look at it again.
               problem="GitHub refuses to merge it"
               continue
             fi

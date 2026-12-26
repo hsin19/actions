@@ -39,7 +39,7 @@ tasks:
   test:
     desc: lint-repo against mistakes planted in throwaway repositories
     cmds:
-      - uv run --frozen pytest
+      - uv run --frozen pytest -n auto
 
   repo:
     desc: lint-repo on this repository

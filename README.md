@@ -33,8 +33,8 @@ check too, merging a red PR.
 ### Token
 
 `AUTOMERGE_TOKEN` is a fine-grained PAT scoped to the calling repository with **Contents** and
-**Pull requests** set to read and write, created with **no expiration** — an expired token would
-make auto-merge silently stop merging while CI stays green.
+**Pull requests** set to read and write, created with **no expiration** — with an expired one, `Decide`
+turns red on every PR and none is merged.
 
 - It must not be the default `GITHUB_TOKEN`: a push made with `GITHUB_TOKEN` never starts another
   workflow, so the merge would not trigger the repo's `push` workflows (deploys included).
@@ -53,13 +53,21 @@ into the base as it stood then (`GITHUB_SHA`'s first parent):
 | ------------------------------------------------------ | -------------------------- | ------------ |
 | Nothing, or other updates by Dependabot in other files | is merged                  | is merged    |
 | Other updates by Dependabot in a file of the PR        | is merged                  | is rebased   |
-| Anything by a person                                   | is rebased                 | is rebased   |
+| Anything by a person, a force-push included            | is rebased                 | is rebased   |
 
 - **Merged** means squashed, pinned to the head commit that was checked, and the branch deleted.
 - **Rebased** means that it comments `@dependabot rebase`, and the PR goes through the caller's checks
   again. Each can be fine alone and the two broken together: a person's code can use what the update
   changes, and two bumps of the same transitive package can merge as clean text into a broken lockfile.
   Images and actions have no lockfile, each is a line of its own.
+
+What someone pushed to one of Dependabot's PRs counts as a person's too, although GitHub names Dependabot
+as the author once it is squashed.
+
+The PRs of a repository are handled one at a time, because two that turn green at the same moment would
+both find the base unchanged, and be merged without having been checked together. So one that waits for
+Dependabot holds the others up, for up to about ten minutes. What a person pushes in the second or two before
+a merge still slips through, and is left to the checks on the base branch.
 
 Dependabot drops [about every other one](https://github.com/dependabot/dependabot-core/issues/16596)
 of these comments without a word. It gives those it takes a thumbs-up within seconds, so without one
@@ -81,9 +89,8 @@ What became of the PR shows in its checks:
 Rebasing relies on Dependabot's default `rebase-strategy`; a repo that sets it to `disabled` would
 leave a conflicting PR sitting until someone asks for a rebase.
 
-An earlier version tried to save CI runs by queueing the PRs and rebasing one at a time, but
-Dependabot rebases every PR that conflicts after a merge on its own, so the queue could not hold
-most of them back.
+An earlier version tried to save CI runs by rebasing only one PR at a time, but Dependabot rebases every
+PR that conflicts after a merge on its own, so it could not hold most of them back.
 
 ### `-manual` groups
 
