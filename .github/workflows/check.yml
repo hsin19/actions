@@ -23,8 +23,12 @@ jobs:
       - name: Setup Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Brings uv, and repolint for `task check` to run. Its version is only here: Dependabot updates it, and a
+      # laptop runs the same one (.github/repolint).
+      - name: Setup repolint
+        uses: hsin19/repolint@7485ff153f7ea65fbdb6a3eef5b80246fe1e9be9 # v0.1.0
+        with:
+          args: ''
 
       # A new check goes in Taskfile.yml, not here, so that a laptop and CI run the same list.
       - name: task check

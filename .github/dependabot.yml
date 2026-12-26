@@ -6,15 +6,21 @@ updates:
       interval: 'weekly'
     cooldown:
       default-days: 7
+      exclude:
+        - 'hsin19/repolint'
     groups:
+      # On its own: a new version can have rules that this repository does not meet yet, which
+      # should not hold up the others.
+      repolint:
+        patterns:
+          - 'hsin19/repolint'
       # Security updates in one PR rather than one per action.
       security:
         applies-to: security-updates
         patterns:
           - '*'
 
-  # The tools lint-repo runs, and those that check lint-repo itself. A new version reaches the other
-  # repositories only when the v1 tag moves.
+  # What checks the tests.
   - package-ecosystem: 'uv'
     directory: '/'
     schedule:
