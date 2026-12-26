@@ -14,12 +14,21 @@ on:
         required: true
 
 jobs:
-  auto-merge:
-    name: Auto-merge Dependabot
+  decide:
+    name: Decide
     # A fork's PR can be authored by dependabot[bot] too; only the repo's own Dependabot is trusted.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
+    # A PR someone else has pushed to is theirs to merge: the run that push starts gets no Dependabot
+    # secrets, so no token either.
+    if: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    # One PR at a time: two that turn green at the same moment would both find the base unchanged, and nothing
+    # would have checked them together. Without `queue: max`, GitHub lets one wait and cancels the others.
+    concurrency:
+      group: dependabot-automerge
+      queue: max
+    outputs:
+      merged: ${{ steps.decide.outputs.merged }}
     # Everything below authenticates with the caller's PAT, so the caller's GITHUB_TOKEN needs no
     # extra scope to call this.
     permissions: {}
@@ -42,56 +51,108 @@ jobs:
         env:
           GROUP: ${{ steps.meta.outputs.dependency-group }}
 
-      # The check ran on this PR merged into the base as the base stood when the run began:
-      # GITHUB_SHA is that test merge, and its first parent is that base. If the base has moved
-      # since, the squash would land a tree no check saw -- two bumps of the same transitive
-      # package can merge as clean text into a lockfile with duplicate keys. The PR gets rebased
-      # instead, and the push re-runs the caller's gate.
+      # The checks ran on this PR merged into the base as the base stood when the run began:
+      # GITHUB_SHA is that test merge, and its first parent is that base. What the base has got since
+      # can break together with the PR although each is fine alone: a person's code can use what the
+      # update changes, and two bumps of the same transitive package can merge as clean text into a
+      # lockfile with duplicate keys. Then the PR gets rebased, and the push re-runs the caller's gate.
+      # Other updates by Dependabot are no reason to, unless this one is of packages and shares a file with them.
       #
       # Dependabot already rebases a PR on its own once it conflicts with the base (its default
       # rebase-strategy), so this asks only for a PR that has fallen behind without conflicting.
       # Asking for one Dependabot is already rebasing would rebase it, and re-run its checks, twice.
       - name: Squash-merge the PR, or have Dependabot rebase it onto the base
+        id: decide
         if: ${{ !endsWith(steps.meta.outputs.dependency-group, '-manual') }}
         shell: bash
         run: |
-          note() {
-            echo "::notice::$1"
-            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+          say() {
+            echo "::$1::$2"
+            echo "$2" >> "$GITHUB_STEP_SUMMARY"
           }
 
+          # A renamed file counts under both names.
+          names='.[] | .filename, (.previous_filename // empty)'
           tested_base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
-          base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
-          if [ "$tested_base" = "$base" ]; then
-            gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"
-            exit 0
-          fi
+          pr_files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq "$names" | sort -u)
 
-          # GitHub works mergeability out in the background after the base moves; UNKNOWN means
-          # not yet. Still UNKNOWN after the retries, the PR is asked like any other. A merged PR stays
-          # UNKNOWN for good, and a closed or pushed-to one needs no answer, so none of them waits.
-          for _ in 1 2 3 4 5; do
-            info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
-            read -r pr_state head mergeable <<< "$info"
-            if [ "$pr_state" != OPEN ] || [ "$head" != "$HEAD_SHA" ] || [ "$mergeable" != UNKNOWN ]; then
-              break
+          for wait in 0 30 60 120 240; do
+            sleep "$wait"
+
+            # After the base has moved, GitHub says UNKNOWN until it has worked out whether the PR conflicts.
+            for _ in {1..6}; do
+              info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
+              read -r pr_state head mergeable <<< "$info"
+              [ "$info" = "OPEN $HEAD_SHA UNKNOWN" ] || break
+              sleep 5
+            done
+            if [ "$pr_state" != OPEN ]; then
+              [ "$pr_state" != MERGED ] || echo "merged=true" >> "$GITHUB_OUTPUT"
+              say notice "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
+              exit 0
+            elif [ "$head" != "$HEAD_SHA" ]; then
+              say notice "#$PR_NUMBER has been pushed to since these checks ran: the new push's checks take over."
+              exit 0
+            elif [ "$mergeable" = CONFLICTING ]; then
+              say notice "#$PR_NUMBER conflicts with $BASE_REF: Dependabot rebases it on its own."
+              exit 0
             fi
-            sleep 3
+
+            base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
+            since=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tested_base...$base")
+            # Also what they pushed to a PR of Dependabot's, where squashing makes them a mere co-author, and what
+            # they took away with a force-push.
+            by_people=$(jq '.behind_by + .total_commits - ([.commits[] | select(.author.login == "dependabot[bot]"
+              and (.commit.message | test("\nco-authored-by: (?!dependabot\\[bot\\] )"; "i") | not))] | length)' <<< "$since")
+            base_files=$(jq -r ".files | $names" <<< "$since" | sort -u)
+            shared=$(comm -12 <(echo "$pr_files") <(echo "$base_files"))
+            # Images and actions have no lockfile to break: each is a line of its own.
+            case "$ECOSYSTEM" in docker | docker_compose | github_actions) shared="" ;; esac
+            # The API lists 300 files at most, so a list that long may lack a shared one.
+            if [ "$by_people" = 0 ] && [ -z "$shared" ] && [ "$(wc -l <<< "$base_files")" -lt 300 ]; then
+              if gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"; then
+                echo "merged=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              # Mostly because the base has moved at the same moment: look at it again.
+              problem="GitHub refuses to merge it"
+              continue
+            fi
+
+            # Dependabot gives a request it takes a thumbs-up within seconds, and drops about every
+            # other one without a word: https://github.com/dependabot/dependabot-core/issues/16596
+            comment=$(gh pr comment "$PR_URL" --body "@dependabot rebase")
+            problem="Dependabot ignores the requests to rebase it"
+            sleep 15
+            thumbs_up=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/${comment##*-}" --jq '.reactions["+1"]')
+            if [ "$thumbs_up" != 0 ]; then
+              say notice "The checks of #$PR_NUMBER do not cover what $BASE_REF has got since: Dependabot is rebasing it."
+              exit 0
+            fi
           done
 
-          if [ "$pr_state" != OPEN ]; then
-            note "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
-          elif [ "$head" != "$HEAD_SHA" ]; then
-            note "$BASE_REF moved, and #$PR_NUMBER has been pushed to since these checks ran: the new push's checks take over."
-          elif [ "$mergeable" = CONFLICTING ]; then
-            note "$BASE_REF moved, and #$PR_NUMBER now conflicts with it: Dependabot rebases it on its own."
-          else
-            gh pr comment "$PR_URL" --body "@dependabot rebase"
-            note "$BASE_REF moved since the checks ran: asked Dependabot to rebase #$PR_NUMBER."
-          fi
+          say error "#$PR_NUMBER is stuck: $problem. Re-run this job to try again, or merge it by hand."
+          exit 1
         env:
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           GH_TOKEN: ${{ secrets.token }}
+
+  # A job that has run is green or red, and only one that was skipped is grey. So whether the PR was merged
+  # is a job of its own.
+  merged:
+    name: Merged
+    needs: decide
+    if: ${{ needs.decide.outputs.merged == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Note it in the summary
+        run: echo "Merged $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}

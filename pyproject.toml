@@ -16,7 +16,7 @@ run-checks = "lint_repo.run_checks:main"
 lint-repo = "lint_repo:main"
 
 [dependency-groups]
-dev = ["mypy", "pytest"]
+dev = ["mypy", "pytest", "pytest-xdist"]
 
 [build-system]
 requires = ["uv_build>=0.9,<1"]
