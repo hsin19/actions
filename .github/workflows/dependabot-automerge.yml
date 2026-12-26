@@ -21,7 +21,7 @@ jobs:
     # secrets, so no token either.
     if: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       merged: ${{ steps.decide.outputs.merged }}
     # Everything below authenticates with the caller's PAT, so the caller's GITHUB_TOKEN needs no
@@ -47,10 +47,11 @@ jobs:
           GROUP: ${{ steps.meta.outputs.dependency-group }}
 
       # The checks ran on this PR merged into the base as the base stood when the run began:
-      # GITHUB_SHA is that test merge, and its first parent is that base. What the base has changed
-      # since matters where the PR changes the same file: two bumps of the same transitive package can
-      # merge as clean text into a lockfile with duplicate keys. Such a PR gets rebased, and the push
-      # re-runs the caller's gate. Any other PR is merged as it is.
+      # GITHUB_SHA is that test merge, and its first parent is that base. What the base has got since
+      # can break together with the PR although each is fine alone: a person's code can use what the
+      # update changes, and two bumps of the same transitive package can merge as clean text into a
+      # lockfile with duplicate keys. Then the PR gets rebased, and the push re-runs the caller's gate.
+      # Only other updates by Dependabot, in files the PR does not change, are no reason to.
       #
       # Dependabot already rebases a PR on its own once it conflicts with the base (its default
       # rebase-strategy), so this asks only for a PR that has fallen behind without conflicting.
@@ -70,9 +71,16 @@ jobs:
           tested_base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
           pr_files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq "$names" | sort -u)
 
-          for _ in {1..10}; do
-            info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
-            read -r pr_state head mergeable <<< "$info"
+          for wait in 0 30 60 120 240; do
+            sleep "$wait"
+
+            # After the base has moved, GitHub says UNKNOWN until it has worked out whether the PR conflicts.
+            for _ in {1..6}; do
+              info=$(gh pr view "$PR_URL" --json state,headRefOid,mergeable --jq '"\(.state) \(.headRefOid) \(.mergeable)"')
+              read -r pr_state head mergeable <<< "$info"
+              [ "$pr_state $mergeable" = "OPEN UNKNOWN" ] || break
+              sleep 5
+            done
             if [ "$pr_state" != OPEN ]; then
               say notice "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
               exit 0
@@ -82,25 +90,21 @@ jobs:
             elif [ "$mergeable" = CONFLICTING ]; then
               say notice "#$PR_NUMBER conflicts with $BASE_REF: Dependabot rebases it on its own."
               exit 0
-            elif [ "$mergeable" = UNKNOWN ]; then
-              # GitHub works this out in the background after the base has moved.
-              problem="GitHub does not say whether it can be merged"
-              sleep 5
-              continue
             fi
 
             base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE_REF" --jq .sha)
-            base_files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tested_base...$base" --jq ".files | $names" | sort -u)
+            since=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tested_base...$base")
+            by_people=$(jq '.total_commits - ([.commits[] | select(.author.login == "dependabot[bot]")] | length)' <<< "$since")
+            base_files=$(jq -r ".files | $names" <<< "$since" | sort -u)
             shared=$(comm -12 <(echo "$pr_files") <(echo "$base_files"))
             # The API lists 300 files at most, so a list that long may lack a shared one.
-            if [ -z "$shared" ] && [ "$(wc -l <<< "$base_files")" -lt 300 ]; then
+            if [ "$by_people" = 0 ] && [ -z "$shared" ] && [ "$(wc -l <<< "$base_files")" -lt 300 ]; then
               if gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"; then
                 echo "merged=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               # Mostly because another PR was merged at the same moment: look at the base again.
               problem="GitHub refuses to merge it"
-              sleep 5
               continue
             fi
 
@@ -108,14 +112,12 @@ jobs:
             # other one without a word: https://github.com/dependabot/dependabot-core/issues/16596
             comment=$(gh pr comment "$PR_URL" --body "@dependabot rebase")
             problem="Dependabot ignores the requests to rebase it"
-            for _ in {1..3}; do
-              sleep 5
-              thumbs_up=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/${comment##*-}" --jq '.reactions["+1"]')
-              if [ "$thumbs_up" != 0 ]; then
-                say notice "$BASE_REF has changed the same files as #$PR_NUMBER since the checks ran: Dependabot is rebasing it."
-                exit 0
-              fi
-            done
+            sleep 15
+            thumbs_up=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/${comment##*-}" --jq '.reactions["+1"]')
+            if [ "$thumbs_up" != 0 ]; then
+              say notice "The checks of #$PR_NUMBER do not cover what $BASE_REF has got since: Dependabot is rebasing it."
+              exit 0
+            fi
           done
 
           say error "#$PR_NUMBER is stuck: $problem. Re-run this job to try again, or merge it by hand."

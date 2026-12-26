@@ -2,30 +2,36 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).parent.parent
-STEP = (ROOT / ".github/workflows/dependabot-automerge.yml").read_text().partition("        id: decide\n")[2]
+JOB, _, STEP = (ROOT / ".github/workflows/dependabot-automerge.yml").read_text().partition("        id: decide\n")
 SCRIPT = textwrap.dedent(STEP.partition("        run: |\n")[2].partition("        env:\n")[0])
+TIME_LIMIT = 60 * int(re.findall(r"timeout-minutes: (\d+)", JOB)[-1])
 
 LOCKFILE, OTHER = [{"filename": "web/pnpm-lock.yaml"}], [{"filename": "api/go.sum"}]
 RENAMED = [{"filename": "app/package.json", "previous_filename": "web/package.json"}]
 ALL_THE_API_LISTS = [{"filename": f"docs/{number}.md"} for number in range(300)]
+DEPENDABOT = "dependabot[bot]"
 
 
 def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
     """What it did, and what the lights say: `Merged` is green, both are only green or grey, or `Decide` is red."""
     # Each list is what happens in turn, and its last item is what goes on for good.
-    usual = {"pr": ["OPEN head MERGEABLE"], "main": [[]], "merging": ["done"], "dependabot": ["takes"], "did": []}
-    (folder / "world.json").write_text(json.dumps(usual | world))
-    for name, script in {"gh": f'exec "{sys.executable}" -IS "{ROOT}/tests/stand_in_gh.py" "$@"', "sleep": ""}.items():
-        (folder / name).write_text(f"#!/bin/sh\n{script}\n")
+    usual = {"pr": ["OPEN head MERGEABLE"], "main": [[]], "merging": ["done"], "dependabot": ["takes"]}
+    start = {"by": [DEPENDABOT], "did": [], "asked": [], "clock": 0}
+    (folder / "world.json").write_text(json.dumps(usual | start | world))
+    stand_in = f'exec "{sys.executable}" -IS "{ROOT}/tests/stand_in_gh.py"'
+    for name, first in {"gh": "", "sleep": "sleep"}.items():
+        (folder / name).write_text(f'#!/bin/sh\n{stand_in} {first} "$@"\n')
         (folder / name).chmod(0o755)
     env = {
         "PATH": f"{folder}:{os.environ['PATH']}",
@@ -50,8 +56,11 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
     ("world", "did", "lights"),
     [
         pytest.param({}, ["merge"], "merged", id="main has not moved"),
-        pytest.param({"main": [OTHER]}, ["merge"], "merged", id="main changed other files"),
-        pytest.param({"main": [LOCKFILE]}, ["ask"], "left", id="main changed a file of the PR"),
+        pytest.param({"main": [OTHER]}, ["merge"], "merged", id="another update changed other files"),
+        pytest.param({"main": [OTHER], "by": [DEPENDABOT, "me"]}, ["ask"], "left", id="a person changed other files"),
+        pytest.param({"main": [OTHER], "by": [None]}, ["ask"], "left", id="someone without an account did"),
+        pytest.param({"main": [OTHER], "by": ["me"] + [DEPENDABOT] * 250}, ["ask"], "left", id="GitHub lists not all"),
+        pytest.param({"main": [LOCKFILE]}, ["ask"], "left", id="another update changed a file of the PR"),
         pytest.param({"main": [RENAMED]}, ["ask"], "left", id="main renamed a file of the PR"),
         pytest.param({"main": [ALL_THE_API_LISTS]}, ["ask"], "left", id="main may have changed more than GitHub lists"),
         pytest.param(
@@ -73,7 +82,7 @@ def test_merges_only_what_the_checks_have_covered(
 @pytest.mark.parametrize(
     ("dependabot", "requests"),
     [
-        pytest.param(["takes late"], 1, id="takes a few seconds"),
+        pytest.param(["takes"], 1, id="takes the first"),
         pytest.param(["ignores", "ignores", "takes"], 3, id="ignores two"),
     ],
 )
@@ -105,9 +114,18 @@ def test_looks_again_when_main_moves_at_the_moment_of_merging(
     [
         pytest.param({"main": [LOCKFILE], "dependabot": ["ignores"]}, {"ask"}, id="Dependabot ignores every request"),
         pytest.param({"merging": ["refused"]}, {"merge"}, id="GitHub refuses to merge it"),
-        pytest.param({"pr": ["OPEN head UNKNOWN"]}, set(), id="GitHub never says whether it can be merged"),
     ],
 )
 def test_turns_red_when_it_is_stuck(world: dict[str, Any], did: set[str], tmp_path: Path) -> None:
     tried, lights = decide(tmp_path, world)
     assert (set(tried), lights) == (did, "stuck")
+
+
+def test_waits_longer_before_each_request_and_gives_up_in_time(tmp_path: Path) -> None:
+    did, _ = decide(tmp_path, {"main": [LOCKFILE], "dependabot": ["ignores"]})
+    world = json.loads((tmp_path / "world.json").read_text())
+    waits = [later - earlier for earlier, later in pairwise(world["asked"])]
+    assert did == ["ask"] * 5
+    assert all(longer > 1.5 * wait for wait, longer in pairwise(waits)), waits
+    # The job's time limit would end it without a word on why it is stuck.
+    assert world["clock"] < 0.8 * TIME_LIMIT

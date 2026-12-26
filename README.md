@@ -46,18 +46,18 @@ make auto-merge silently stop merging while CI stays green.
 ### What it does
 
 A PR whose **group name ends in `-manual`** is left for a human. Any other is merged or rebased,
-depending on what the base branch has changed since the caller's checks ran. They tested the PR merged
+depending on what the base branch has got since the caller's checks ran. They tested the PR merged
 into the base as it stood then (`GITHUB_SHA`'s first parent):
 
-- **Nothing, or no file the PR changes too**: squash-merges it, pinned to the head commit that was
-  checked, and deletes the branch. The checks that run on the base branch see the two together.
-- **A file the PR changes too**: squashing now could land a broken tree — two bumps of the same
-  transitive package can merge as clean text into a broken lockfile. It comments `@dependabot rebase`,
-  and the PR goes through the caller's checks again.
+- **Nothing, or only other updates by Dependabot, in files the PR does not change**: squash-merges it,
+  pinned to the head commit that was checked, and deletes the branch.
+- **Anything else**: each can be fine alone and the two broken together — a person's code can use what
+  the update changes, and two bumps of the same transitive package can merge as clean text into a
+  broken lockfile. It comments `@dependabot rebase`, and the PR goes through the caller's checks again.
 
 Dependabot drops [about every other one](https://github.com/dependabot/dependabot-core/issues/16596)
 of these comments without a word. It gives those it takes a thumbs-up within seconds, so without one
-the workflow asks again.
+the workflow asks again: five times at most, waiting twice as long before each.
 
 It leaves alone a PR that conflicts with the base, because Dependabot rebases those on its own, and one
 that has been merged, closed, or pushed to meanwhile. A red Dependabot PR never gets this far, and is
