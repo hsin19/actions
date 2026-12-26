@@ -49,11 +49,17 @@ A PR whose **group name ends in `-manual`** is left for a human. Any other is me
 depending on what the base branch has got since the caller's checks ran. They tested the PR merged
 into the base as it stood then (`GITHUB_SHA`'s first parent):
 
-- **Nothing, or only other updates by Dependabot, in files the PR does not change**: squash-merges it,
-  pinned to the head commit that was checked, and deletes the branch.
-- **Anything else**: each can be fine alone and the two broken together — a person's code can use what
-  the update changes, and two bumps of the same transitive package can merge as clean text into a
-  broken lockfile. It comments `@dependabot rebase`, and the PR goes through the caller's checks again.
+| What the base has got since                            | A PR for images or actions | Any other PR |
+| ------------------------------------------------------ | -------------------------- | ------------ |
+| Nothing, or other updates by Dependabot in other files | is merged                  | is merged    |
+| Other updates by Dependabot in a file of the PR        | is merged                  | is rebased   |
+| Anything by a person                                   | is rebased                 | is rebased   |
+
+- **Merged** means squashed, pinned to the head commit that was checked, and the branch deleted.
+- **Rebased** means that it comments `@dependabot rebase`, and the PR goes through the caller's checks
+  again. Each can be fine alone and the two broken together: a person's code can use what the update
+  changes, and two bumps of the same transitive package can merge as clean text into a broken lockfile.
+  Images and actions have no lockfile, each is a line of its own.
 
 Dependabot drops [about every other one](https://github.com/dependabot/dependabot-core/issues/16596)
 of these comments without a word. It gives those it takes a thumbs-up within seconds, so without one

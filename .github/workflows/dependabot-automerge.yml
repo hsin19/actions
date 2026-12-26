@@ -51,7 +51,7 @@ jobs:
       # can break together with the PR although each is fine alone: a person's code can use what the
       # update changes, and two bumps of the same transitive package can merge as clean text into a
       # lockfile with duplicate keys. Then the PR gets rebased, and the push re-runs the caller's gate.
-      # Only other updates by Dependabot, in files the PR does not change, are no reason to.
+      # Other updates by Dependabot are no reason to, unless this one is of packages and shares a file with them.
       #
       # Dependabot already rebases a PR on its own once it conflicts with the base (its default
       # rebase-strategy), so this asks only for a PR that has fallen behind without conflicting.
@@ -97,6 +97,8 @@ jobs:
             by_people=$(jq '.total_commits - ([.commits[] | select(.author.login == "dependabot[bot]")] | length)' <<< "$since")
             base_files=$(jq -r ".files | $names" <<< "$since" | sort -u)
             shared=$(comm -12 <(echo "$pr_files") <(echo "$base_files"))
+            # Images and actions have no lockfile to break: each is a line of its own.
+            case "$ECOSYSTEM" in docker | docker_compose | github_actions) shared="" ;; esac
             # The API lists 300 files at most, so a list that long may lack a shared one.
             if [ "$by_people" = 0 ] && [ -z "$shared" ] && [ "$(wc -l <<< "$base_files")" -lt 300 ]; then
               if gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"; then
@@ -123,6 +125,7 @@ jobs:
           say error "#$PR_NUMBER is stuck: $problem. Re-run this job to try again, or merge it by hand."
           exit 1
         env:
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
