@@ -45,22 +45,34 @@ make auto-merge silently stop merging while CI stays green.
 
 ### What it does
 
-1. Reads the PR's Dependabot metadata. A PR whose **group name ends in `-manual`** is left for a
-   human, with a note in the job summary.
-2. Checks that the base branch has not moved since the caller's checks ran. They tested the PR
-   merged into the base as it stood then (`GITHUB_SHA`'s first parent); if the base has moved,
-   squashing now would land a tree no check saw — two bumps of the same transitive package can
-   merge as clean text into a broken lockfile. The PR gets rebased instead, and goes through the
-   caller's checks again:
-   - if it has been merged or closed meanwhile, there is nothing to do;
-   - if it now conflicts with the base, Dependabot rebases it on its own, so it is left alone;
-   - if it has been pushed to since the checks ran, that push's checks take over;
-   - otherwise it comments `@dependabot rebase`.
-3. Otherwise squash-merges, pinned to the head commit that was checked, and deletes the branch.
+A PR whose **group name ends in `-manual`** is left for a human. Any other is merged or rebased,
+depending on what the base branch has changed since the caller's checks ran. They tested the PR merged
+into the base as it stood then (`GITHUB_SHA`'s first parent):
 
-A red Dependabot PR never reaches this job, and is left for a human.
+- **Nothing, or no file the PR changes too**: squash-merges it, pinned to the head commit that was
+  checked, and deletes the branch. The checks that run on the base branch see the two together.
+- **A file the PR changes too**: squashing now could land a broken tree — two bumps of the same
+  transitive package can merge as clean text into a broken lockfile. It comments `@dependabot rebase`,
+  and the PR goes through the caller's checks again.
 
-Step 2 relies on Dependabot's default `rebase-strategy`; a repo that sets it to `disabled` would
+Dependabot drops [about every other one](https://github.com/dependabot/dependabot-core/issues/16596)
+of these comments without a word. It gives those it takes a thumbs-up within seconds, so without one
+the workflow asks again.
+
+It leaves alone a PR that conflicts with the base, because Dependabot rebases those on its own, and one
+that has been merged, closed, or pushed to meanwhile. A red Dependabot PR never gets this far, and is
+left for a human.
+
+What became of the PR shows in its checks:
+
+| `Decide` | `Merged` | The PR                                                                                 |
+| -------- | -------- | -------------------------------------------------------------------------------------- |
+| green    | green    | is merged.                                                                             |
+| green    | skipped  | is about to be rebased, or left for a human. The summary of `Decide` says which.       |
+| red      | skipped  | is stuck: its log says why. "Re-run failed jobs" tries again.                          |
+| skipped  | skipped  | is not Dependabot's, or someone else has pushed to it, which makes it theirs to merge. |
+
+Rebasing relies on Dependabot's default `rebase-strategy`; a repo that sets it to `disabled` would
 leave a conflicting PR sitting until someone asks for a rebase.
 
 An earlier version tried to save CI runs by queueing the PRs and rebasing one at a time, but
