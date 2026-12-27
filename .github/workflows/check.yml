@@ -23,12 +23,11 @@ jobs:
       - name: Setup Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
 
-      # Brings uv, and repolint for `task check` to run. Its version is only here: Dependabot updates it, and a
-      # laptop runs the same one (.github/repolint).
-      - name: Setup repolint
-        uses: hsin19/repolint@7485ff153f7ea65fbdb6a3eef5b80246fe1e9be9 # v0.1.0
+      # Brings uv too. The version is only here: Dependabot updates it, and .github/repolint reads it.
+      - name: Install repolint
+        uses: hsin19/repolint@68bd3fd34a01ebdacfe2ba5a4e848acf7b047b95 # v0.2.0
         with:
-          args: ''
+          install-only: true
 
       # A new check goes in Taskfile.yml, not here, so that a laptop and CI run the same list.
       - name: task check
