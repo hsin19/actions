@@ -16,14 +16,14 @@ tasks:
   check:slim:
     desc: The same, as there are no end-to-end tests; after every change
     cmds:
-      - uv run --frozen run-checks task lint types test repo
+      - .github/repolint run task lint types test repo
 
   fix:
     desc: Repair what can be repaired
     cmds:
       - uv run --frozen ruff check --fix --exit-zero .
       - uv run --frozen ruff format .
-      - uv run --frozen lint-repo --fix
+      - .github/repolint check --fix
 
   lint:
     desc: ruff, for both the rules and the format
@@ -37,11 +37,11 @@ tasks:
       - uv run --frozen mypy
 
   test:
-    desc: lint-repo against mistakes planted in throwaway repositories
+    desc: The script of dependabot-automerge.yml, with stand-ins for GitHub and Dependabot
     cmds:
       - uv run --frozen pytest -n auto
 
   repo:
-    desc: lint-repo on this repository
+    desc: The repository itself, its workflows, documents and config files (hsin19/repolint)
     cmds:
-      - uv run --frozen lint-repo
+      - .github/repolint check
