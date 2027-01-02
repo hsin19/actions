@@ -71,11 +71,19 @@ jobs:
             echo "$2" >> "$GITHUB_STEP_SUMMARY"
           }
 
+          # Tells apart, for good and in a search, what was merged here from what a person merged: GitHub names the
+          # owner of the token for both. The PR is merged either way, so this can't turn the job red.
+          label_it() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --silent -f "labels[]=auto-merged" ||
+              say warning "#$PR_NUMBER is merged, but could not be labeled \`auto-merged\`."
+          }
+
           # A renamed file counts under both names.
           names='.[] | .filename, (.previous_filename // empty)'
           tested_base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
           pr_files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq "$names" | sort -u)
 
+          tried=""
           for wait in 0 30 60 120 240; do
             sleep "$wait"
 
@@ -87,7 +95,11 @@ jobs:
               sleep 5
             done
             if [ "$pr_state" != OPEN ]; then
-              [ "$pr_state" != MERGED ] || echo "merged=true" >> "$GITHUB_OUTPUT"
+              if [ "$pr_state" = MERGED ]; then
+                echo "merged=true" >> "$GITHUB_OUTPUT"
+                # An attempt can succeed and still report an error. Without one, a person was faster.
+                [ -z "$tried" ] || label_it
+              fi
               say notice "#$PR_NUMBER is no longer open ($pr_state): nothing to do."
               exit 0
             elif [ "$head" != "$HEAD_SHA" ]; then
@@ -110,8 +122,10 @@ jobs:
             case "$ECOSYSTEM" in docker | docker_compose | github_actions) shared="" ;; esac
             # The API lists 300 files at most, so a list that long may lack a shared one.
             if [ "$by_people" = 0 ] && [ -z "$shared" ] && [ "$(wc -l <<< "$base_files")" -lt 300 ]; then
+              tried=true
               if gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"; then
                 echo "merged=true" >> "$GITHUB_OUTPUT"
+                label_it
                 exit 0
               fi
               # Mostly because the base has moved at the same moment: look at it again.

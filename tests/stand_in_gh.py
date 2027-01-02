@@ -69,6 +69,10 @@ def main(*arguments: str) -> str | None:
             WORLD["asked"].append(WORLD["clock"])
             WORLD["request"] = turn("dependabot")
             print("https://github.com/me/repo/pull/7#issuecomment-123")
+        case "api", "repos/me/repo/issues/7/labels", *options:
+            assert options == ["--silent", "-f", "labels[]=auto-merged"]
+            WORLD["did"].append("label")
+            return "HTTP 502: Bad gateway" if turn("labeling") == "fails" else None
         case ("api", what, *options) | ("pr", "view", what, *options):
             query = options[options.index("--jq") + 1] if "--jq" in options else "."
             found = read(what)

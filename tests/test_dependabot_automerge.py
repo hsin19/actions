@@ -27,7 +27,13 @@ DEPENDABOT = "dependabot[bot]"
 def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
     """What it did, and what the lights say: `Merged` is green, both are only green or grey, or `Decide` is red."""
     # Each list is what happens in turn, and its last item is what goes on for good.
-    usual = {"pr": ["OPEN head MERGEABLE"], "main": [[]], "merging": ["done"], "dependabot": ["takes"]}
+    usual = {
+        "pr": ["OPEN head MERGEABLE"],
+        "main": [[]],
+        "merging": ["done"],
+        "dependabot": ["takes"],
+        "labeling": ["works"],
+    }
     start = {"kind": "npm_and_yarn", "by": [DEPENDABOT], "gone": 0, "did": [], "asked": [], "clock": 0}
     world = usual | start | world
     (folder / "world.json").write_text(json.dumps(world))
@@ -63,8 +69,8 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
 @pytest.mark.parametrize(
     ("world", "did", "lights"),
     [
-        pytest.param({}, ["merge"], "merged", id="main has not moved"),
-        pytest.param({"main": [OTHER]}, ["merge"], "merged", id="another update changed other files"),
+        pytest.param({}, ["merge", "label"], "merged", id="main has not moved"),
+        pytest.param({"main": [OTHER]}, ["merge", "label"], "merged", id="another update changed other files"),
         pytest.param({"main": [OTHER], "by": [DEPENDABOT, "me"]}, ["ask"], "left", id="a person changed other files"),
         pytest.param({"main": [OTHER], "by": [None]}, ["ask"], "left", id="someone without an account did"),
         pytest.param({"main": [OTHER], "by": [f"{DEPENDABOT} and me"]}, ["ask"], "left", id="a person did in its PR"),
@@ -73,7 +79,9 @@ def decide(folder: Path, world: dict[str, Any]) -> tuple[list[str], str]:
         pytest.param({"main": [SHARED]}, ["ask"], "left", id="another update changed a file of the PR"),
         pytest.param({"main": [RENAMED]}, ["ask"], "left", id="main renamed a file of the PR"),
         *(
-            pytest.param({"kind": kind, "main": [SHARED]}, ["merge"], "merged", id=f"another update did, for {kind}")
+            pytest.param(
+                {"kind": kind, "main": [SHARED]}, ["merge", "label"], "merged", id=f"another update did, for {kind}"
+            )
             for kind in ("docker", "docker_compose", "github_actions")
         ),
         pytest.param({"kind": "docker", "main": [OTHER], "by": ["me"]}, ["ask"], "left", id="a person, for docker"),
@@ -109,7 +117,9 @@ def test_asks_until_dependabot_reacts(dependabot: list[str], requests: int, tmp_
 @pytest.mark.parametrize(
     ("world", "did", "lights"),
     [
-        pytest.param({"merging": ["refused", "done"], "main": [[], OTHER]}, ["merge"] * 2, "merged", id="elsewhere"),
+        pytest.param(
+            {"merging": ["refused", "done"], "main": [[], OTHER]}, ["merge", "merge", "label"], "merged", id="elsewhere"
+        ),
         pytest.param({"merging": ["refused"], "main": [[], SHARED]}, ["merge", "ask"], "left", id="in the same file"),
         pytest.param(
             {"merging": ["refused"], "pr": ["OPEN head MERGEABLE", "OPEN head CONFLICTING"]},
@@ -119,7 +129,7 @@ def test_asks_until_dependabot_reacts(dependabot: list[str], requests: int, tmp_
         ),
         pytest.param(
             {"merging": ["refused"], "pr": ["OPEN head MERGEABLE", "MERGED head UNKNOWN"]},
-            ["merge"],
+            ["merge", "label"],
             "merged",
             id="it did merge, and reported an error",
         ),
@@ -129,6 +139,10 @@ def test_looks_again_when_github_reports_an_error_on_merging(
     world: dict[str, Any], did: list[str], lights: str, tmp_path: Path
 ) -> None:
     assert decide(tmp_path, world) == (did, lights)
+
+
+def test_stays_green_when_only_the_label_fails(tmp_path: Path) -> None:
+    assert decide(tmp_path, {"labeling": ["fails"]}) == (["merge", "label"], "merged")
 
 
 @pytest.mark.parametrize(
