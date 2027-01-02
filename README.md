@@ -56,7 +56,10 @@ into the base as it stood then (`GITHUB_SHA`'s first parent):
 | Other updates by Dependabot in a file of the PR        | is merged                  | is rebased   |
 | Anything by a person, a force-push included            | is rebased                 | is rebased   |
 
-- **Merged** means squashed, pinned to the head commit that was checked, and the branch deleted.
+- **Merged** means squashed, pinned to the head commit that was checked, and the branch deleted. The PR gets
+  the label `auto-merged`, because GitHub names the owner of the token as the one who merged it. So
+  [`is:merged label:auto-merged`](https://github.com/search?q=user%3Ahsin19+is%3Apr+is%3Amerged+label%3Aauto-merged&type=pullrequests)
+  finds what nobody had to touch.
 - **Rebased** means that it comments `@dependabot rebase`, and the PR goes through the caller's checks
   again. Each can be fine alone and the two broken together: a person's code can use what the update
   changes, and two bumps of the same transitive package can merge as clean text into a broken lockfile.
